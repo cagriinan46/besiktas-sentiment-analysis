@@ -6,16 +6,28 @@ This university NLP course project will classify the sentiment of Turkish footba
 
 `data/raw_comments.csv` holds the original comments and match metadata. `data/labeled_comments.csv` uses the same columns and adds `sentiment`. Valid labels are `positive`, `negative`, and `neutral`.
 
-`data/training_dataset.csv` is derived from [FSMTSAD](https://github.com/kevserbusrazumberoglu/FSMTSAD) by Zümberoğlu, Dik, Karadeniz, and Sahmoud (2025), [Applied Sciences 15(4), 2062](https://doi.org/10.3390/app15042062). The upstream dataset includes author-generated LLM samples and augmented text. The published CSV provides only sentences and labels, so `source` identifies the dataset as `FSMTSAD`.
+### Dataset sources and licenses
 
-From the project directory, download the upstream CSV and regenerate the training dataset.
+- FSMTSAD was published by Zümberoğlu, Dik, Karadeniz, and Sahmoud (2025) in *Applied Sciences*, 15(4), 2062. Its repository includes a CC0 1.0 license and asks users to cite the authors and obtain permission for commercial use. The upstream CSV includes LLM-generated and augmented texts. [Dataset and usage guidelines](https://github.com/kevserbusrazumberoglu/FSMTSAD) · [Paper](https://doi.org/10.3390/app15042062)
+- The BilTweetNews TSV published by C. Toraman on Hugging Face is licensed under CC BY-NC-SA 4.0. Cite *Early Prediction of Public Reactions to News Events Using Microblogs* (FDIA, 2017) and *Event-related microblog retrieval in Turkish* (2021). Redistributed adaptations require attribution, a link to the license, a description of changes, and the same license for noncommercial use. The BilTweetNews, merged, and conflict CSVs are generated locally and excluded from Git. [Dataset card and citations](https://huggingface.co/datasets/ctoraman/BilTweetNews-sentiment-analysis) · [2021 paper](https://doi.org/10.3906/elk-2108-167) · [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)
+
+### Prepare the datasets
+
+After local setup, run from the project directory. The download URLs pin the input revisions.
 
 ```sh
-curl -fL https://raw.githubusercontent.com/kevserbusrazumberoglu/FSMTSAD/1279faaf05fb288734f0f666bce42a48f92c2932/FSMTSA_Dataset/fsmtsa.csv -o /tmp/fsmtsa.csv
-python src/prepare_dataset.py /tmp/fsmtsa.csv
+dataset_dir=$(mktemp -d) &&
+curl -fL https://raw.githubusercontent.com/kevserbusrazumberoglu/FSMTSAD/1279faaf05fb288734f0f666bce42a48f92c2932/FSMTSA_Dataset/fsmtsa.csv -o "$dataset_dir/fsmtsa.csv" &&
+curl -fL https://huggingface.co/datasets/ctoraman/BilTweetNews-sentiment-analysis/resolve/9eacadde65cda741db0f46cab82f6ef787620fa8/BilTweetNews_Sentiment.tsv -o "$dataset_dir/BilTweetNews_Sentiment.tsv" &&
+python src/prepare_dataset.py "$dataset_dir/fsmtsa.csv" "$dataset_dir/BilTweetNews_Sentiment.tsv"
 ```
 
-The script converts the published CSV's `0/1/2` labels to the paper's `-1/0/1` scale and then to `negative/neutral/positive`. It keeps the first occurrence of each nonblank text, ignoring surrounding whitespace when checking for duplicates.
+Each run overwrites the outputs in `data/` with the columns `text,sentiment,source`. FSMTSAD's published CSV uses `0/1/2` for the paper's `-1/0/1` classes. BilTweetNews provides labels in its `Majority` column.
+
+- `fsmtsad.csv` and `biltweetnews.csv` contain the prepared three-class datasets. Surrounding whitespace is ignored when matching texts, and the first copy is kept within each source.
+- `biltweetnews_sarcastic_multi.csv` holds the BilTweetNews `sarcastic` and `multi` samples for later analysis.
+- `sentiment_conflicts.csv` records rows excluded from the prepared three-class datasets because the same text has multiple sentiment labels.
+- `training_dataset.csv` merges the prepared datasets and keeps the FSMTSAD row for any same-label overlap between sources.
 
 ## Local setup
 
