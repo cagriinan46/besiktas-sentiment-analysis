@@ -40,6 +40,18 @@ The labeler creates header-only CSVs on first run if needed. Add real comments t
 
 Prepare the academic datasets first and label comments from at least two matches. The football script uses a fixed seed and holds out approximately one third of the matches in `football_test.csv`. Both football splits retain match metadata. Text matching ignores surrounding whitespace. The script drops conflicting texts, keeps test copies of any duplicate shared across splits, and excludes every test text from the merged training CSV.
 
+### Train and evaluate
+
+From the project root, with both prepared academic CSVs available, run:
+
+```sh
+python -m src.train
+```
+
+The two training configurations share a 70/15/15 academic split stratified by source and sentiment. Add `--include-football` to include prepared football training comments in both configurations. Texts from the independent football test set are excluded from the experiment after normalization. The model and reports are written to `models/` and `results/`.
+
+Load the saved pipeline from the project root with `joblib.load("models/best_model.joblib")` and pass raw text strings to `.predict()`.
+
 ## Local setup
 
 With Python 3.11 installed, run these commands from the project directory on macOS or Linux.

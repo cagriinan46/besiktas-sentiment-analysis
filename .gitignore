@@ -8,6 +8,8 @@ env/
 .DS_Store
 /models/*
 !/models/.gitkeep
+/results/*
+!/results/.gitkeep
 /data/biltweetnews.csv
 /data/biltweetnews_sarcastic_multi.csv
 /data/sentiment_conflicts.csv
