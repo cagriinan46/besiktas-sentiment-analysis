@@ -1,6 +1,6 @@
 # besiktas-sentiment-analysis
 
-This university NLP course project will classify the sentiment of Turkish football comments about Beşiktaş matches. It will compare Multinomial Naive Bayes, Logistic Regression, and Linear SVM using TF-IDF features. A Streamlit dashboard is planned for a later stage.
+This university NLP course project classifies the sentiment of Turkish football comments about Beşiktaş matches. It compares Multinomial Naive Bayes, Logistic Regression, and Linear SVM using TF-IDF features and includes a Streamlit dashboard.
 
 ## Data
 
@@ -51,6 +51,16 @@ python -m src.train
 The two training configurations share a 70/15/15 academic split stratified by source and sentiment. Add `--include-football` to include prepared football training comments in both configurations. Texts from the independent football test set are excluded from the experiment after normalization. The model and reports are written to `models/` and `results/`.
 
 Load the saved pipeline from the project root with `joblib.load("models/best_model.joblib")` and pass raw text strings to `.predict()`.
+
+### Run the dashboard
+
+From the project root, launch the app with the trained model and reports available locally.
+
+```sh
+streamlit run app.py
+```
+
+Batch uploads require a `text` column. Match uploads use the `data/raw_comments.csv` schema. Model Performance displays the academic evaluation.
 
 ## Local setup
 
