@@ -12,3 +12,8 @@ env/
 /data/biltweetnews_sarcastic_multi.csv
 /data/sentiment_conflicts.csv
 /data/training_dataset.csv
+/data/raw_comments.csv
+/data/labeled_comments.csv
+/data/football_train.csv
+/data/football_test.csv
+/data/.label_comments.lock

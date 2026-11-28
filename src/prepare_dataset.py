@@ -69,6 +69,38 @@ def unique_texts(records, excluded=()):
     return list(unique.values())
 
 
+def conflicting_texts(records):
+    labels_by_text = defaultdict(set)
+    for record in records:
+        labels_by_text[record.text.strip()].add(record.sentiment)
+    return {text for text, labels in labels_by_text.items() if len(labels) > 1}
+
+
+def read_prepared(filename, source=None):
+    with (DATA_DIR / filename).open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream, strict=True)
+        fields = {"text", "sentiment"} if source else set(Record._fields)
+        if not fields.issubset(reader.fieldnames or ()):
+            raise ValueError(f"{filename} is missing required dataset columns")
+        records = []
+        for row in reader:
+            text = row["text"]
+            if not (text or "").strip():
+                continue
+            if row["sentiment"] not in SENTIMENTS.values():
+                raise ValueError(f"{filename} has an invalid sentiment at line {reader.line_num}")
+            records.append(Record(text, row["sentiment"], source or row["source"]))
+        return records
+
+
+def merge_training(academic, football_train=(), football_test=()):
+    test_texts = {row.text.strip() for row in football_test}
+    candidates = [
+        row for row in (*football_train, *academic) if row.text.strip() not in test_texts
+    ]
+    return unique_texts(candidates, conflicting_texts(candidates))
+
+
 def write_dataset(filename, records):
     with (DATA_DIR / filename).open("w", encoding="utf-8", newline="") as output_file:
         writer = csv.writer(output_file)
@@ -99,15 +131,29 @@ def main():
     held_out = [record for record in biltweetnews if record.sentiment not in primary_labels]
     all_primary = fsmtsad + primary
 
-    labels_by_text = defaultdict(set)
-    for record in all_primary:
-        labels_by_text[record.text.strip()].add(record.sentiment)
-    conflict_keys = {text for text, labels in labels_by_text.items() if len(labels) > 1}
+    conflict_keys = conflicting_texts(all_primary)
     conflicts = [record for record in all_primary if record.text.strip() in conflict_keys]
 
     fsmtsad = unique_texts(fsmtsad, conflict_keys)
     biltweetnews = unique_texts(primary, conflict_keys)
-    training = unique_texts(fsmtsad + biltweetnews)
+    academic = fsmtsad + biltweetnews
+    has_train = (DATA_DIR / "football_train.csv").exists()
+    has_test = (DATA_DIR / "football_test.csv").exists()
+    if has_train != has_test:
+        parser.error("Run prepare_football_dataset.py to regenerate both football splits.")
+    sources = ["FSMTSAD", "BilTweetNews"]
+    try:
+        if has_test:
+            football_train = read_prepared("football_train.csv", source="Football")
+            football_test = read_prepared("football_test.csv", source="Football")
+            if not football_train or not football_test:
+                raise ValueError("Both football splits must contain labeled comments.")
+            training = merge_training(academic, football_train, football_test)
+            sources.append("Football")
+        else:
+            training = merge_training(academic)
+    except (OSError, ValueError, csv.Error) as exc:
+        parser.error(str(exc))
     write_dataset("fsmtsad.csv", fsmtsad)
     write_dataset("biltweetnews.csv", biltweetnews)
     write_dataset("biltweetnews_sarcastic_multi.csv", held_out)
@@ -118,9 +164,9 @@ def main():
     print_distribution("BilTweetNews prepared", biltweetnews)
     print_distribution("BilTweetNews held out", held_out)
     print(f"Conflicts excluded: {len(conflict_keys)} texts ({len(conflicts)} rows)")
-    cross_source_duplicates = len(fsmtsad) + len(biltweetnews) - len(training)
-    print(f"Same-label cross-source duplicates removed: {cross_source_duplicates}")
-    for source in ("FSMTSAD", "BilTweetNews"):
+    cross_source_duplicates = len(academic) - len(unique_texts(academic))
+    print(f"Same-label cross-source duplicates in academic sources: {cross_source_duplicates}")
+    for source in sources:
         print_distribution(f"Training from {source}", [row for row in training if row.source == source])
     print_distribution("Training overall", training)
 

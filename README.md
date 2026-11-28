@@ -4,7 +4,7 @@ This university NLP course project will classify the sentiment of Turkish footba
 
 ## Data
 
-`data/raw_comments.csv` holds the original comments and match metadata. `data/labeled_comments.csv` uses the same columns and adds `sentiment`. Valid labels are `positive`, `negative`, and `neutral`.
+`data/raw_comments.csv` holds the original comments and match metadata. `data/labeled_comments.csv` uses the same columns and adds `sentiment`. Valid labels are `positive`, `negative`, and `neutral`. Both files and the football splits are local.
 
 ### Dataset sources and licenses
 
@@ -27,7 +27,18 @@ Each run overwrites the outputs in `data/` with the columns `text,sentiment,sour
 - `fsmtsad.csv` and `biltweetnews.csv` contain the prepared three-class datasets. Surrounding whitespace is ignored when matching texts, and the first copy is kept within each source.
 - `biltweetnews_sarcastic_multi.csv` holds the BilTweetNews `sarcastic` and `multi` samples for later analysis.
 - `sentiment_conflicts.csv` records rows excluded from the prepared three-class datasets because the same text has multiple sentiment labels.
-- `training_dataset.csv` merges the prepared datasets and keeps the FSMTSAD row for any same-label overlap between sources.
+- `training_dataset.csv` merges the prepared datasets and includes football training records when local football splits exist. Same-label overlaps keep the football row first, then the FSMTSAD row.
+
+### Label and split football comments
+
+```sh
+python src/label_comments.py
+python src/prepare_football_dataset.py
+```
+
+The labeler creates header-only CSVs on first run if needed. Add real comments to `data/raw_comments.csv` with a unique `comment_id` and a `match_id` for each comment, then rerun the labeler. Use `1` for positive, `2` for negative, `3` for neutral, `s` to skip until the next session, or `q` to quit. Each label is saved immediately.
+
+Prepare the academic datasets first and label comments from at least two matches. The football script uses a fixed seed and holds out approximately one third of the matches in `football_test.csv`. Both football splits retain match metadata. Text matching ignores surrounding whitespace. The script drops conflicting texts, keeps test copies of any duplicate shared across splits, and excludes every test text from the merged training CSV.
 
 ## Local setup
 
