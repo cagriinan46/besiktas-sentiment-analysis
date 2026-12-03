@@ -352,14 +352,17 @@ def match_dashboard(model, model_message):
     show_comment_explorer(predictions, selected, labels)
 
 
-def show_result_table(filename, score_columns):
+def read_result_table(filename, columns):
     try:
         table = pd.read_csv(RESULTS_DIR / filename)
     except (OSError, ValueError):
-        st.caption(f"{filename} is unavailable.")
-        return
-    column_config = {
-        column: st.column_config.NumberColumn(label, format="%.3f")
+        return None
+    return table if not table.empty and set(columns).issubset(table.columns) else None
+
+
+def show_score_table(table, score_columns, **column_labels):
+    column_config = column_labels | {
+        column: st.column_config.NumberColumn(label, format="percent")
         for column, label in score_columns.items()
     }
     st.dataframe(table, hide_index=True, column_config=column_config)
@@ -373,35 +376,181 @@ def show_result_image(filename, caption):
         st.caption(f"{filename} is unavailable.")
 
 
-def model_performance():
-    st.subheader("Academic evaluation")
+def read_test_summary():
     try:
         summary = json.loads((RESULTS_DIR / "test_metrics.json").read_text(encoding="utf-8"))
-        model = summary["model"]
-        configuration = summary["configuration"]
+        return summary if isinstance(summary, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def show_experiment_overview(summary, baseline, winner, deployed_model):
+    st.subheader("Experiment overview")
+    if deployed_model is None:
+        st.caption("Deployed model unavailable · `models/best_model.joblib`")
+    else:
+        classifier = type(deployed_model.named_steps["classifier"]).__name__
+        st.markdown(f"**Deployed model · {classifier}** from `models/best_model.joblib`")
+
+    try:
+        sizes = [int(summary["academic_split_sizes"][split]) for split in ("train", "validation", "test")]
+    except (KeyError, TypeError, ValueError):
+        st.caption("Academic split sizes are unavailable.")
+    else:
+        for column, label, size in zip(
+            st.columns(4), ("Academic dataset", "Training", "Validation", "Test"), (sum(sizes), *sizes)
+        ):
+            column.metric(label, f"{size:,}")
+
+    baseline_column, feature_column, difference_column = st.columns((2, 2, 1))
+    if baseline is not None:
+        baseline_column.metric("Baseline validation macro F1", f"{baseline['validation_macro_f1']:.2%}")
+        baseline_column.caption(f"{baseline['model']} · {baseline['configuration']}")
+    else:
+        baseline_column.caption("Baseline validation score unavailable.")
+    if winner is not None:
+        feature_column.metric("Feature winner validation macro F1", f"{winner['macro_f1']:.2%}")
+        feature_column.caption(f"{winner['model']} · {winner['feature']}")
+    else:
+        feature_column.caption("Feature experiment scores unavailable.")
+    if baseline is not None and winner is not None:
+        improvement = (winner["macro_f1"] - baseline["validation_macro_f1"]) * 100
+        difference_column.metric("Macro F1 improvement", f"{improvement:+.2f} pp")
+    st.caption(
+        "Augmented FSMTSAD can contain near-duplicate texts across splits even after exact normalized "
+        "duplicates are removed. This potential leakage may inflate academic scores. "
+        "[FSMTSAD dataset notes](https://github.com/kevserbusrazumberoglu/FSMTSAD)"
+    )
+
+
+def show_algorithm_comparison(algorithms):
+    st.subheader("Algorithm comparison · validation")
+    if algorithms is None:
+        st.info("Saved algorithm validation scores are unavailable.")
+    else:
+        labels = {"configuration": "Training configuration", "model": "Classifier", "samples": "Comments"}
+        overall = algorithms.loc[algorithms["source"].eq("overall")].drop(columns="source")
+        show_score_table(overall, METRICS, **labels)
+        with st.expander("Per-source algorithm validation scores"):
+            sources = algorithms.loc[algorithms["source"].ne("overall")]
+            show_score_table(sources, METRICS, source="Validation source", **labels)
+    with st.expander("Saved algorithm comparison chart"):
+        show_result_image("model_comparison.png", "Macro F1 on the academic validation set")
+
+
+def show_feature_comparison(features, winner):
+    st.subheader("Feature extraction · validation")
+    if features is None:
+        st.info("Saved feature validation scores are unavailable.")
+        return
+    st.markdown(
+        f"**Validation winner · {winner['feature']} + {winner['model']} · {winner['macro_f1']:.2%} macro F1**"
+    )
+    classifier_picker, metric_picker = st.columns((2, 1))
+    classifiers = sorted(features["model"].unique())
+    selected = classifier_picker.multiselect("Classifiers", classifiers, default=classifiers)
+    metrics = list(METRICS)
+    metric = metric_picker.selectbox(
+        "Matrix metric", metrics, index=metrics.index("macro_f1"), format_func=METRICS.get
+    )
+    filtered = features.loc[features["model"].isin(selected)]
+    if filtered.empty:
+        st.info("Select a classifier to show its feature experiments.")
+        return
+
+    matrix = filtered.pivot(index="feature", columns="model", values=metric)
+    matrix = matrix.reindex(filtered["feature"].unique()).rename_axis(index="Feature", columns=None)
+    st.dataframe(matrix.style.format("{:.2%}", na_rep="—").background_gradient(cmap="Blues", axis=None))
+    st.caption("Darker cells indicate higher scores in this view. Ranks use validation macro F1.")
+
+    ranked = filtered[["rank", "feature", "model", "macro_f1", "feature_count", "training_seconds",
+                       "convergence_warning"]].copy()
+    ranked["convergence_warning"] = ranked["convergence_warning"].map({True: "Warning", False: "None"})
+    show_score_table(
+        ranked, {"macro_f1": METRICS["macro_f1"]},
+        rank="Rank", feature="Feature", model="Classifier", feature_count="Features",
+        training_seconds=st.column_config.NumberColumn("Training time", format="%.2f s"),
+        convergence_warning="Convergence warning",
+    )
+
+
+def show_source_comparison(algorithms, baseline, winner):
+    st.subheader("Source-specific performance · validation")
+    rows = []
+    if algorithms is not None and baseline is not None:
+        selected = algorithms.loc[
+            algorithms["model"].eq(baseline["model"]) & algorithms["configuration"].eq(baseline["configuration"])
+        ]
+        source_scores = selected.set_index("source")["macro_f1"]
+        if "FSMTSAD" in source_scores or "BilTweetNews" in source_scores:
+            rows.append((
+                "Baseline", source_scores.get("FSMTSAD", float("nan")),
+                source_scores.get("BilTweetNews", float("nan")),
+            ))
+    if winner is not None:
+        rows.append(("Feature winner", winner["fsmtsad_macro_f1"], winner["biltweetnews_macro_f1"]))
+    if not rows:
+        st.info("Saved source-specific validation scores are unavailable.")
+        return
+    comparison = pd.DataFrame(rows, columns=["Experiment", "FSMTSAD", "BilTweetNews"])
+    comparison["Gap (pp)"] = (comparison["FSMTSAD"] - comparison["BilTweetNews"]) * 100
+    show_score_table(
+        comparison, {source: f"{source} macro F1" for source in ("FSMTSAD", "BilTweetNews")},
+        **{"Gap (pp)": st.column_config.NumberColumn("Gap (pp)", format="%.2f")},
+    )
+    st.caption("Gap is FSMTSAD macro F1 minus BilTweetNews macro F1, in percentage points.")
+
+
+def show_academic_test(summary):
+    st.subheader("Academic test evaluation · baseline")
+    try:
         samples = int(summary["samples"])
         scores = [float(summary[key]) for key in METRICS]
-    except (OSError, ValueError, KeyError, TypeError):
+        model, configuration = summary["model"], summary["configuration"]
+    except (ValueError, KeyError, TypeError):
         st.info("Academic test metrics are unavailable. Run `python -m src.train` to generate them.")
     else:
-        st.markdown(f"**Selected model · {model}**")
+        st.markdown(f"**Baseline test model · {model}**")
         st.caption(f"{configuration} training · {samples:,} academic test comments")
         for column, label, score in zip(st.columns(4), METRICS.values(), scores):
             column.metric(label, f"{score:.2%}")
 
-    st.subheader("Model comparison")
-    show_result_image("model_comparison.png", "Macro F1 on the academic validation set")
-    show_result_table("metrics.csv", METRICS)
-
     report, confusion = st.columns(2)
     with report:
         st.subheader("Classification report")
-        show_result_table("classification_report.csv", {
-            "precision": "Precision", "recall": "Recall", "f1-score": "F1",
-        })
+        report_metrics = {"precision": "Precision", "recall": "Recall", "f1-score": "F1"}
+        table = read_result_table("classification_report.csv", ("label", *report_metrics, "support"))
+        if table is None:
+            st.caption("The baseline test classification report is unavailable.")
+        else:
+            show_score_table(table, report_metrics, label="Label", support="Comments")
     with confusion:
         st.subheader("Confusion matrix")
         show_result_image("confusion_matrix.png", "Academic test predictions by actual label")
+
+
+def model_performance(deployed_model):
+    summary = read_test_summary()
+    algorithms = read_result_table("metrics.csv", ("configuration", "model", "source", "samples", *METRICS))
+    features = read_result_table("feature_comparison.csv", (
+        "rank", "feature", "model", "feature_count", "training_seconds", "convergence_warning",
+        *METRICS, "fsmtsad_macro_f1", "biltweetnews_macro_f1",
+    ))
+    baseline = summary if {"model", "configuration", "validation_macro_f1"}.issubset(summary) else None
+    if baseline is None and algorithms is not None:
+        overall = algorithms.loc[algorithms["source"].eq("overall")]
+        if not overall.empty:
+            baseline = overall.loc[overall["macro_f1"].idxmax()].rename({"macro_f1": "validation_macro_f1"})
+    winner = None
+    if features is not None:
+        features = features.sort_values("rank")
+        winner = features.loc[features["macro_f1"].idxmax()]
+
+    show_experiment_overview(summary, baseline, winner, deployed_model)
+    show_algorithm_comparison(algorithms)
+    show_feature_comparison(features, winner)
+    show_source_comparison(algorithms, baseline, winner)
+    show_academic_test(summary)
 
     st.subheader("Football-specific evaluation")
     st.info("Football-specific evaluation metrics are unavailable. Match Dashboard shows predicted sentiments.")
@@ -434,7 +583,7 @@ def main():
     with matches:
         match_dashboard(model, model_message)
     with performance:
-        model_performance()
+        model_performance(model)
 
 
 if __name__ == "__main__":
