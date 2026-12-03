@@ -1,9 +1,13 @@
 """Compare Turkish sentiment pipelines and evaluate the validation winner."""
 
 import argparse
+import csv
 import json
 import sys
+from hashlib import sha256
+from io import BytesIO, StringIO
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from time import perf_counter
 
 import joblib
@@ -36,6 +40,9 @@ RESULTS_DIR = ROOT / "results"
 MODEL_DIR = ROOT / "models"
 RANDOM_STATE = 42
 LABELS = ["negative", "neutral", "positive"]
+ACADEMIC_SPLITS = ("train", "validation", "test")
+# Ordered manifest fingerprint from the original 11,491 / 2,462 / 2,463 partition.
+ACADEMIC_MANIFEST_SHA256 = "7a839a35b210260619fed4af34a2f8e08a823c3899ed383a23be9a05c2b8fe8e"
 
 
 def read_samples(filename, source):
@@ -48,7 +55,7 @@ def read_samples(filename, source):
     return samples.assign(source=source)
 
 
-def clean_samples(samples, held_out_texts):
+def clean_samples(samples, held_out_texts, *, keep_variants=False):
     samples = samples.assign(normalized=samples["text"].map(preprocess_text))
     nonempty = samples[samples["normalized"] != ""]
     eligible = nonempty[~nonempty["normalized"].isin(held_out_texts)]
@@ -57,11 +64,11 @@ def clean_samples(samples, held_out_texts):
     clean = consistent.drop_duplicates("normalized", keep="first")
     print(
         f"Removed {len(samples) - len(nonempty)} empty texts, "
-        f"{len(nonempty) - len(eligible)} football test overlaps, "
+        f"{len(nonempty) - len(eligible)} cross-dataset or holdout overlaps, "
         f"{len(eligible) - len(consistent)} conflicting rows, and "
         f"{len(consistent) - len(clean)} duplicate rows."
     )
-    return clean
+    return consistent if keep_variants else clean
 
 
 def split_academic(samples):
@@ -75,29 +82,75 @@ def split_academic(samples):
     return train, validation, test
 
 
-def load_splits(include_football):
-    football_test = DATA_DIR / "football_test.csv"
-    held_out_texts = set()
-    if football_test.exists():
-        texts = pd.read_csv(football_test, usecols=["text"], dtype=str, keep_default_na=False)
-        held_out_texts = set(texts["text"].map(preprocess_text))
+def academic_sample_hash(source, sentiment, text):
+    value = json.dumps((source, sentiment, text), ensure_ascii=False, separators=(",", ":"))
+    return sha256(value.encode("utf-8")).hexdigest()
 
-    datasets = [
+
+def frozen_academic_split(samples):
+    path = DATA_DIR / "academic_split_manifest.csv"
+    keyed = samples.assign(sample_hash=[
+        academic_sample_hash(*row)
+        for row in samples[["source", "sentiment", "text"]].itertuples(index=False, name=None)
+    ])
+    if path.exists():
+        manifest = path.read_bytes()
+    else:
+        stream = StringIO(newline="")
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(("split", "sample_hash"))
+        original = keyed.drop_duplicates("normalized", keep="first")
+        for partition, rows in zip(ACADEMIC_SPLITS, split_academic(original)):
+            writer.writerows((partition, sample_hash) for sample_hash in rows["sample_hash"])
+        manifest = stream.getvalue().encode("utf-8")
+    if sha256(manifest).hexdigest() != ACADEMIC_MANIFEST_SHA256:
+        raise ValueError("The academic split differs from the original. Restore its manifest and dataset snapshots.")
+
+    membership = pd.read_csv(BytesIO(manifest), dtype=str)
+    indexed = keyed.drop_duplicates("sample_hash").set_index("sample_hash")
+    if not membership["sample_hash"].isin(indexed.index).all():
+        raise ValueError("Academic samples differ from the frozen split. Restore the original prepared datasets.")
+    if set(indexed.loc[membership["sample_hash"], "normalized"]) != set(keyed["normalized"]):
+        raise ValueError("Academic samples differ from the frozen split. Restore the original prepared datasets.")
+    if not path.exists():
+        with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            try:
+                stream.write(manifest)
+                stream.close()
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
+    return tuple(
+        indexed.loc[membership.loc[membership["split"].eq(partition), "sample_hash"]].reset_index(drop=True)
+        for partition in ACADEMIC_SPLITS
+    )
+
+
+def load_splits(include_football):
+    academic = pd.concat([
         read_samples("fsmtsad.csv", "FSMTSAD"),
         read_samples("biltweetnews.csv", "BilTweetNews"),
-    ]
-    if include_football:
-        if not held_out_texts - {""}:
-            raise ValueError("Prepare a nonempty football_test.csv before adding football training data.")
-        datasets.append(read_samples("football_train.csv", "Football"))
+    ], ignore_index=True)
+    clean = clean_samples(academic, set(), keep_variants=True)
+    train, validation, test = frozen_academic_split(clean)
+    if not include_football:
+        return train, validation, test, clean.iloc[:0]
 
-    # Academic rows come first so same-label football duplicates cannot move a holdout into training.
-    clean = clean_samples(pd.concat(datasets, ignore_index=True), held_out_texts)
-    football = clean[clean["source"] == "Football"]
-    if include_football and football.empty:
+    football_test = DATA_DIR / "football_test.csv"
+    if not football_test.exists():
+        raise ValueError("Prepare football_test.csv before adding football training data.")
+    texts = pd.read_csv(football_test, usecols=["text"], dtype=str, keep_default_na=False)
+    held_out = set(texts["text"].map(preprocess_text)) - {""}
+    if not held_out:
+        raise ValueError("Prepare a nonempty football_test.csv before adding football training data.")
+    academic_texts = set(academic["text"].map(preprocess_text))
+    if held_out & academic_texts:
+        raise ValueError("Football test overlaps the frozen academic corpus. Reprepare the football splits.")
+    football = clean_samples(read_samples("football_train.csv", "Football"), held_out | academic_texts)
+    if football.empty:
         raise ValueError("No unique football training texts remained after cleaning.")
-    academic = clean[clean["source"] != "Football"]
-    return (*split_academic(academic), football)
+    return train, validation, test, football
 
 
 def make_word_tfidf(ngram_range=(1, 2)):
@@ -204,7 +257,9 @@ def save_plots(metrics, actual, predicted):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--include-football", action="store_true", help="Add prepared football training rows.")
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--include-football", action="store_true", help="Add prepared football training rows.")
+    options.add_argument("--verify-academic-split", action="store_true", help="Check the manifest without training.")
     args = parser.parse_args()
     started = perf_counter()
     try:
@@ -214,6 +269,9 @@ def main():
 
     sizes = {"train": len(train), "validation": len(validation), "test": len(test)}
     print(f"Academic split: {sizes} | Optional football training rows: {len(football)}", flush=True)
+    if args.verify_academic_split:
+        print("Verified the original partition in data/academic_split_manifest.csv.")
+        return
     metrics, best, pipeline = compare_models(train, validation, football)
 
     actual = test["sentiment"]

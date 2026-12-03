@@ -3,6 +3,7 @@
 import csv
 import fcntl
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -53,12 +54,40 @@ def index_by_id(rows, filename):
     return indexed
 
 
+@contextmanager
+def comment_lock(data_dir):
+    with (data_dir / ".label_comments.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def read_annotations(data_dir):
+    path = data_dir / "labeled_comments.csv"
+    saved = index_by_id(read_comments(path, LABELED_FIELDS), path.name) if path.exists() else {}
+    if any(row["sentiment"] not in LABEL_KEYS.values() for row in saved.values()):
+        raise ValueError(f"{path.name} contains an invalid sentiment label")
+    return saved
+
+
+def save_annotation(data_dir, row, sentiment, expected_sentiment=None):
+    if sentiment not in LABEL_KEYS.values():
+        raise ValueError("Sentiment must be positive, negative, or neutral.")
+    key = row["comment_id"].strip()
+    with comment_lock(data_dir):
+        saved = read_annotations(data_dir)
+        current = saved.get(key, {}).get("sentiment")
+        if current != expected_sentiment:
+            return False
+        if current != sentiment:
+            saved[key] = {**row, "sentiment": sentiment}
+            write_comments(data_dir / "labeled_comments.csv", LABELED_FIELDS, saved.values())
+    return True
+
+
 def label_comments():
     raw_path = DATA_DIR / "raw_comments.csv"
     labeled_path = DATA_DIR / "labeled_comments.csv"
-    lock_path = DATA_DIR / ".label_comments.lock"
-    with lock_path.open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with comment_lock(DATA_DIR):
         for path, fields in ((raw_path, RAW_FIELDS), (labeled_path, LABELED_FIELDS)):
             if not path.exists():
                 write_comments(path, fields, [])
@@ -67,9 +96,7 @@ def label_comments():
         [row for row in read_comments(raw_path, RAW_FIELDS) if row["text"].strip()],
         raw_path.name,
     )
-    saved = index_by_id(read_comments(labeled_path, LABELED_FIELDS), labeled_path.name)
-    if any(row["sentiment"] not in LABEL_KEYS.values() for row in saved.values()):
-        raise ValueError(f"{labeled_path.name} contains an invalid sentiment label")
+    saved = read_annotations(DATA_DIR)
     counts = Counter(saved[key]["sentiment"] for key in raw if key in saved)
     print_progress(counts, len(raw))
 
@@ -89,16 +116,9 @@ def label_comments():
             if choice == "s":
                 break
             if choice in LABEL_KEYS:
-                with lock_path.open("a") as lock:
-                    fcntl.flock(lock, fcntl.LOCK_EX)
-                    saved = index_by_id(
-                        read_comments(labeled_path, LABELED_FIELDS), labeled_path.name
-                    )
-                    if key in saved:
-                        print("This comment has already been labeled.")
-                    else:
-                        saved[key] = {**row, "sentiment": LABEL_KEYS[choice]}
-                        write_comments(labeled_path, LABELED_FIELDS, saved.values())
+                if not save_annotation(DATA_DIR, row, LABEL_KEYS[choice]):
+                    print("This comment has already been labeled.")
+                saved = read_annotations(DATA_DIR)
                 counts = Counter(saved[key]["sentiment"] for key in raw if key in saved)
                 print_progress(counts, len(raw))
                 break

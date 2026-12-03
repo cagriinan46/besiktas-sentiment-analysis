@@ -2,16 +2,15 @@
 
 import argparse
 import csv
-import fcntl
 from hashlib import sha256
 from pathlib import Path
 from unicodedata import normalize
 
 if __package__:
-    from .label_comments import DATA_DIR, RAW_FIELDS, index_by_id, read_comments, write_comments
+    from .label_comments import DATA_DIR, RAW_FIELDS, comment_lock, index_by_id, read_comments, write_comments
     from .prepare_matches import MATCH_FIELDS
 else:
-    from label_comments import DATA_DIR, RAW_FIELDS, index_by_id, read_comments, write_comments
+    from label_comments import DATA_DIR, RAW_FIELDS, comment_lock, index_by_id, read_comments, write_comments
     from prepare_matches import MATCH_FIELDS
 
 
@@ -20,23 +19,24 @@ def text_key(text):
 
 
 def import_comments(match_id, source, files):
-    matches_path = DATA_DIR / "matches.csv"
+    lines = [line for path in files for line in path.read_text(encoding="utf-8-sig").splitlines()]
+    return import_texts(match_id, source, lines)
+
+
+def import_texts(match_id, source, lines, *, data_dir=DATA_DIR):
+    if not source.strip():
+        raise ValueError("Comment source must contain text.")
+    matches_path = data_dir / "matches.csv"
     if not matches_path.exists():
         raise ValueError("Run prepare_matches.py to create data/matches.csv first.")
     matches = [match for match in read_comments(matches_path, MATCH_FIELDS) if match["match_id"] == match_id]
     if len(matches) != 1:
         raise ValueError(f"Expected one match for {match_id!r} in data/matches.csv.")
     metadata = {key: matches[0][key] for key in ("match_id", "match_date", "opponent", "match_result")}
-    texts = [
-        line.strip()
-        for path in files
-        for line in path.read_text(encoding="utf-8-sig").splitlines()
-        if line.strip()
-    ]
+    texts = [line.strip() for line in lines if line.strip()]
 
-    raw_path = DATA_DIR / "raw_comments.csv"
-    with (DATA_DIR / ".label_comments.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    raw_path = data_dir / "raw_comments.csv"
+    with comment_lock(data_dir):
         rows = read_comments(raw_path, RAW_FIELDS) if raw_path.exists() else []
         known_ids = index_by_id([row for row in rows if row["text"].strip()], raw_path.name)
         seen = {text_key(row["text"]) for row in rows if row["match_id"].strip() == match_id}

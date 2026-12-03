@@ -21,4 +21,5 @@ env/
 /data/linguistic_challenge.csv
 /data/football_train.csv
 /data/football_test.csv
+/data/academic_split_manifest.csv
 /data/.label_comments.lock

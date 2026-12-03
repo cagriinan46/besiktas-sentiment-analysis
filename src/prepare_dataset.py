@@ -8,6 +8,11 @@ from typing import NamedTuple
 
 import pandas as pd
 
+if __package__:
+    from .preprocess import preprocess_text
+else:
+    from preprocess import preprocess_text
+
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 SENTIMENTS = {-1: "negative", 0: "neutral", 1: "positive"}
@@ -94,10 +99,14 @@ def read_prepared(filename, source=None):
 
 
 def merge_training(academic, football_train=(), football_test=()):
-    test_texts = {row.text.strip() for row in football_test}
-    candidates = [
-        row for row in (*football_train, *academic) if row.text.strip() not in test_texts
-    ]
+    if not football_train and not football_test:
+        return unique_texts(academic, conflicting_texts(academic))
+    academic_texts = {preprocess_text(row.text) for row in academic}
+    test_texts = {preprocess_text(row.text) for row in football_test} - {""}
+    if test_texts & academic_texts:
+        raise ValueError("Football test overlaps the academic corpus. Reprepare the football splits.")
+    blocked = academic_texts | test_texts | {""}
+    candidates = [*academic, *(row for row in football_train if preprocess_text(row.text) not in blocked)]
     return unique_texts(candidates, conflicting_texts(candidates))
 
 

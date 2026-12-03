@@ -27,7 +27,7 @@ Each run overwrites the outputs in `data/` with the columns `text,sentiment,sour
 - `fsmtsad.csv` and `biltweetnews.csv` contain the prepared three-class datasets. Surrounding whitespace is ignored when matching texts, and the first copy is kept within each source.
 - `biltweetnews_sarcastic_multi.csv` holds the BilTweetNews `sarcastic` and `multi` samples for later analysis.
 - `sentiment_conflicts.csv` records rows excluded from the prepared three-class datasets because the same text has multiple sentiment labels.
-- `training_dataset.csv` merges the prepared datasets and includes football training records when local football splits exist. Same-label overlaps keep the football row first, then the FSMTSAD row.
+- `training_dataset.csv` combines the academic corpus and eligible football development records. Use the frozen manifest for academic train, validation, and test membership.
 
 ### Prepare matches and import comments
 
@@ -40,16 +40,37 @@ python -m src.import_match_comments --match-id MATCH_ID --source local /path/to/
 
 Use a match ID from the generated CSV and save one comment per line in each UTF-8 text file. The importer fills in match metadata, skips repeated text for that match, and writes unlabeled rows to `data/raw_comments.csv`.
 
-### Label and split football comments
+### Collect and annotate football comments
+
+Target **400 genuine Turkish comments across eight distinct Beşiktaş matches**, with **50 eligible comments per match**. Plan three held-out matches covering one win, one draw, and one loss before using the data for model development.
+
+- Collect manually from freely accessible sources with appropriate reuse permission, or accept voluntary fan submissions with consent for this project. Keep a local record of the source URL or anonymous batch ID, collection date, method, and permission or consent basis. The annotation tool stores the method and provenance in each row's `source` field.
+- Collect genuine comments relevant to the selected match. Omit usernames, account links, and other unnecessary identifiers from the comment text, and keep the raw and labeled files local.
+- Label the expressed sentiment toward Beşiktaş or its performance. **Positive** covers praise, approval, or satisfaction. **Negative** covers criticism, disapproval, or frustration. **Neutral** covers factual comments or balanced mixed sentiment with no dominant stance. Use the dominant sentiment for clearly mixed comments, and skip ambiguous wording or unclear sarcasm for later review. Base every label on the comment; match scores and outcomes are metadata.
 
 ```sh
-python src/label_comments.py
-python src/prepare_football_dataset.py
+streamlit run annotate.py
 ```
 
-The labeler creates header-only CSVs on first run if needed. Add real comments to `data/raw_comments.csv` with a unique `comment_id` and a `match_id` for each comment, then rerun the labeler. Use `1` for positive, `2` for negative, `3` for neutral, `s` to skip until the next session, or `q` to quit. Each label is saved immediately.
+Select a match, enter the provenance, and paste one comment per line under **Import comments**. **Annotate** saves each label immediately, **Skip** postpones a comment for the current session, and **Review** lets you correct saved labels. The terminal labeler remains available with `python -m src.label_comments`.
 
-Prepare the academic datasets first and label comments from at least two matches. The football script uses a fixed seed and holds out approximately one third of the matches in `football_test.csv`. Both football splits retain match metadata. Text matching ignores surrounding whitespace. The script drops conflicting texts, keeps test copies of any duplicate shared across splits, and excludes every test text from the merged training CSV.
+### Split football comments by match
+
+```sh
+python -m src.prepare_football_dataset --test-matches sl-2627-away-konyaspor sl-2627-home-galatasaray sl-2627-away-trabzonspor
+```
+
+Use test IDs from your collected matches and retain them for subsequent runs. Without explicit IDs, the script uses seed 42 and selects one match per outcome where possible while leaving a development match. It writes development comments to `football_train.csv` and held-out comments to `football_test.csv`, and reports match and sentiment distributions.
+
+### Preserve the academic split
+
+```sh
+python -m src.train --verify-academic-split
+```
+
+This command saves and verifies the local `data/academic_split_manifest.csv` without training. Each row records a partition and a SHA-256 hash of the source, sentiment, and exact text retained after normalized deduplication. With the original prepared datasets, the manifest reproduces the ordered **11,491 train / 2,462 validation / 2,463 test** split. Its fingerprint is pinned in the code so academic changes that affect the split require restoring the verified snapshots.
+
+Football imports follow the frozen academic partition. The football preparation script removes comments whose normalized text occurs anywhere in the academic corpus, including academic validation and test. It also removes football texts with conflicting labels and retains a test copy when identical normalized text crosses the football split. Future football-assisted training rejects a football test file that still overlaps the academic corpus and excludes overlapping development rows.
 
 ### Train and evaluate
 
@@ -59,7 +80,7 @@ From the project root, with both prepared academic CSVs available, run:
 python -m src.train
 ```
 
-The two training configurations share a 70/15/15 academic split stratified by source and sentiment. Add `--include-football` to include prepared football training comments in both configurations. Texts from the independent football test set are excluded from the experiment after normalization. The model and reports are written to `models/` and `results/`.
+The two training configurations share the frozen 70/15/15 academic split stratified by source and sentiment. Add `--include-football` to include eligible football development comments in both configurations. The model and reports are written to `models/` and `results/`.
 
 Load the saved pipeline from the project root with `joblib.load("models/best_model.joblib")` and pass raw text strings to `.predict()`.
 
