@@ -13,11 +13,16 @@ from src.preprocess import preprocess_text
 
 ROOT = Path(__file__).resolve().parent
 MODEL_PATH = ROOT / "models" / "best_model.joblib"
-MATCH_PATH = ROOT / "data" / "raw_comments.csv"
+MATCH_PATH = ROOT / "data" / "matches.csv"
+COMMENTS_PATH = ROOT / "data" / "raw_comments.csv"
 RESULTS_DIR = ROOT / "results"
-MATCH_COLUMNS = (
+COMMENT_COLUMNS = (
     "comment_id", "match_id", "match_date", "opponent", "match_result", "source", "text"
 )
+MATCH_COLUMNS = (
+    "match_id", "match_date", "opponent", "venue", "goals_for", "goals_against", "score", "match_result"
+)
+RESULTS = ("win", "draw", "loss")
 SENTIMENT_COLORS = {"positive": "green", "negative": "red", "neutral": "gray"}
 METRICS = {
     "accuracy": "Accuracy",
@@ -116,55 +121,235 @@ def batch_comments(model):
         )
 
 
-def match_dashboard(model, model_message):
-    upload = st.file_uploader(
-        "Match comments CSV", type="csv", help=f"Required columns: {', '.join(MATCH_COLUMNS)}."
+def read_matches():
+    matches = read_comments(MATCH_PATH, MATCH_COLUMNS)
+    matches["match_date"] = pd.to_datetime(matches["match_date"], format="%Y-%m-%d")
+    for column in ("goals_for", "goals_against"):
+        matches[column] = matches[column].astype(int)
+    if matches["match_id"].eq("").any() or matches["match_date"].isna().any():
+        raise ValueError("Each match needs a match ID and date.")
+    if not matches["match_id"].is_unique:
+        raise ValueError("Match IDs must be unique.")
+    if not matches["match_result"].isin(RESULTS).all():
+        raise ValueError("Match results must be win, draw, or loss.")
+    return matches.set_index("match_id").sort_values("match_date", ascending=False)
+
+
+def show_season(matches):
+    st.subheader("Season overview")
+    outcomes = matches["match_result"].value_counts()
+    for column, (label, value) in zip(st.columns(4), (
+        ("Completed matches", len(matches)), ("Wins", outcomes.get("win", 0)),
+        ("Draws", outcomes.get("draw", 0)), ("Losses", outcomes.get("loss", 0)),
+    )):
+        column.metric(label, f"{value:,}")
+    scored, conceded, win_rate = st.columns(3)
+    scored.metric("Goals scored", f"{matches['goals_for'].sum():,}")
+    conceded.metric("Goals conceded", f"{matches['goals_against'].sum():,}")
+    win_rate.metric("Win rate", f"{outcomes.get('win', 0) / len(matches):.1%}")
+
+
+def filter_matches(matches, labels):
+    chosen = matches
+    match_filter, opponent_filter, result_filter, venue_filter, date_filter = st.columns((2, 2, 1, 1, 2))
+    match_ids = match_filter.multiselect("Matches", matches.index, format_func=labels.get)
+    if match_ids:
+        chosen = chosen.loc[chosen.index.isin(match_ids)]
+    for widget, field, label in (
+        (opponent_filter, "opponent", "Opponent"),
+        (result_filter, "match_result", "Match result"),
+        (venue_filter, "venue", "Venue"),
+    ):
+        values = widget.multiselect(label, sorted(matches[field].unique()), format_func=str.title)
+        if values:
+            chosen = chosen[chosen[field].isin(values)]
+    start, end = matches["match_date"].min().date(), matches["match_date"].max().date()
+    dates = date_filter.date_input("Date range", (start, end), min_value=start, max_value=end)
+    if len(dates or ()) != 2:
+        st.info("Select a start and end date to apply the date filter.")
+        return None
+    return chosen.loc[chosen["match_date"].between(pd.Timestamp(dates[0]), pd.Timestamp(dates[1]))]
+
+
+def sentiment_shares(counts):
+    # Keep the shares undefined when no comments were analyzed.
+    totals = counts.sum(axis=1)
+    return counts.div(totals.where(totals.ne(0)), axis=0)
+
+
+def show_outcomes(matches, counts, shares):
+    st.subheader("Sentiment by match outcome")
+    outcome = matches["match_result"]
+    pooled = counts.groupby(outcome).sum().reindex(RESULTS, fill_value=0)
+    average = shares.groupby(outcome).mean().reindex(RESULTS)
+    coverage = pd.DataFrame({
+        "Matches": outcome.value_counts().reindex(RESULTS, fill_value=0),
+        "Matches with predictions": counts.sum(axis=1).gt(0).groupby(outcome).sum().reindex(RESULTS, fill_value=0),
+        "Analyzed comments": pooled.sum(axis=1),
+    })
+    st.dataframe(coverage.rename(index=str.title).rename_axis("Result"))
+    st.caption(
+        "The equal-weighted average counts each covered match once. Pooled shares count each analyzed "
+        "comment once. Blank shares indicate missing sentiment data."
     )
+    for column, title, values in zip(st.columns(2), (
+        "Equal-weighted per match", "Pooled comments",
+    ), (average, sentiment_shares(pooled))):
+        column.markdown(f"**{title}**")
+        table = values.rename(index=str.title, columns=str.title).rename_axis("Result")
+        column.dataframe(table, column_config={
+            label: st.column_config.NumberColumn(format="percent") for label in table
+        })
+
+
+def show_comment_explorer(predictions, matches, labels):
+    st.subheader("Comment explorer")
+    if predictions.empty:
+        st.caption("Predictions will appear here when comments are analyzed.")
+        return
+    match_filter, sentiment_filter, search_filter = st.columns((2, 1, 2))
+    match_ids = match_filter.multiselect("Comment match", matches.index, format_func=labels.get)
+    sentiments = sentiment_filter.multiselect("Predicted sentiment", SENTIMENT_COLORS, format_func=str.title)
+    query = search_filter.text_input("Search comment text").strip()
+    filtered = predictions
+    if match_ids:
+        filtered = filtered[filtered["match_id"].isin(match_ids)]
+    if sentiments:
+        filtered = filtered[filtered["sentiment"].isin(sentiments)]
+    if query:
+        filtered = filtered[filtered["text"].str.contains(query, case=False, regex=False)]
+    if filtered.empty:
+        st.info("No predictions match the comment filters.")
+        return
+    table = filtered[["text", "sentiment", "match_id", "source", "comment_id"]].join(
+        matches[["match_date", "opponent", "venue", "score", "match_result"]], on="match_id"
+    )
+    st.dataframe(table, hide_index=True, column_config={"match_date": st.column_config.DateColumn("Date")})
+    st.download_button(
+        "Download filtered predictions CSV",
+        table.to_csv(index=False).encode("utf-8-sig"),
+        file_name="match_predictions.csv",
+        mime="text/csv",
+        on_click="ignore",
+    )
+
+
+def match_dashboard(model, model_message):
     try:
-        source = BytesIO(upload.getvalue()) if upload is not None else MATCH_PATH
-        comments = read_comments(source, MATCH_COLUMNS)
+        matches = read_matches()
     except FileNotFoundError:
-        comments = pd.DataFrame()
+        st.info("Match metadata is unavailable. Run `python -m src.prepare_matches` to create it.")
+        return
+    except (OSError, ValueError) as exc:
+        st.warning(f"Could not read match metadata. {exc}")
+        return
+    if matches.empty:
+        st.info("No completed matches are available in data/matches.csv.")
+        return
+
+    show_season(matches)
+    labels = matches["match_date"].dt.strftime("%Y-%m-%d") + " · " + matches["opponent"]
+    selected = filter_matches(matches, labels)
+    if selected is None:
+        return
+    if selected.empty:
+        st.info("No matches meet these filters.")
+        return
+
+    upload = st.file_uploader(
+        "Match comments CSV", type="csv", help="Upload a CSV in the raw_comments.csv format."
+    )
+    comments = pd.DataFrame(columns=COMMENT_COLUMNS)
+    comments_available = True
+    try:
+        source = BytesIO(upload.getvalue()) if upload is not None else COMMENTS_PATH
+        comments = read_comments(source, COMMENT_COLUMNS)
+    except FileNotFoundError:
+        pass
     except (OSError, ValueError) as exc:
         st.warning(f"Could not read match comments. {exc}")
-        return
-    if comments.empty:
-        st.info("No match comments are available. Upload a match CSV or add comments to data/raw_comments.csv.")
-        return
+        comments_available = False
 
-    selected = comments
-    filters = (("match_id", "Match ID"), ("opponent", "Opponent"), ("match_result", "Match result"))
-    for column, (field, label) in zip(st.columns(3), filters):
-        values = column.multiselect(label, sorted(set(comments[field]) - {""}))
-        if values:
-            selected = selected[selected[field].isin(values)]
-    if selected.empty:
-        st.info("No comments match these filters. Clear a filter to broaden the selection.")
-        return
-    if model is None:
-        st.warning(model_message)
-        return
-
-    predictions = predict_comments(model, selected)
-    if predictions.empty:
-        st.info("The selected matches contain no comments with text to analyze.")
-        return
-    st.subheader("Sentiment distribution")
-    show_distribution(predictions)
-    if len(predictions) < len(selected):
-        st.caption(f"Analyzed {len(predictions):,} of {len(selected):,} selected comments with usable text.")
-
-    st.subheader("Match comparison")
-    match_ids = predictions["match_id"].replace("", "Unknown match").rename("Match ID")
-    counts = pd.crosstab(match_ids, predictions["sentiment"]).reindex(columns=SENTIMENT_COLORS, fill_value=0)
-    shares = counts.div(counts.sum(axis=1), axis=0).mul(100).rename(columns=str.title)
-    st.bar_chart(
-        shares, y=list(shares.columns), color=list(SENTIMENT_COLORS.values()),
-        stack=True, y_label="Share of comments (%)", x_label="Match ID",
+    unmatched = (~comments["match_id"].isin(matches.index)).sum()
+    if unmatched:
+        st.warning(f"Skipped {unmatched:,} comments whose match IDs are missing from matches.csv.")
+    comments = comments[comments["match_id"].isin(selected.index)]
+    predictions = (
+        predict_comments(model, comments) if model is not None
+        else comments.iloc[:0].assign(sentiment=pd.Series(dtype=str))
     )
-    st.subheader("Comments")
-    columns = ["text", "sentiment", *(field for field in MATCH_COLUMNS if field != "text")]
-    st.dataframe(predictions[columns], hide_index=True)
+    counts = pd.crosstab(predictions["match_id"], predictions["sentiment"]).reindex(
+        index=selected.index, columns=SENTIMENT_COLORS, fill_value=0
+    )
+    shares = sentiment_shares(counts)
+    received = comments["match_id"].value_counts().reindex(selected.index, fill_value=0)
+    analyzed = counts.sum(axis=1)
+
+    st.subheader("Match results and comment coverage")
+    coverage = selected[["match_date", "opponent", "venue", "score", "match_result"]].assign(
+        comments=received if comments_available else pd.NA,
+        analyzed_comments=analyzed,
+        sentiment_data="Available",
+    )
+    coverage.loc[analyzed.eq(0), "sentiment_data"] = "No usable comments" if model is not None else "Model unavailable"
+    coverage.loc[received.eq(0), "sentiment_data"] = "No comments" if comments_available else "Comments unavailable"
+    headings = {
+        "match_date": "Date", "opponent": "Opponent", "venue": "Venue", "score": "Score",
+        "match_result": "Result", "comments": "Comments", "analyzed_comments": "Analyzed",
+        "sentiment_data": "Sentiment data",
+    }
+    st.caption(f"Showing {len(selected):,} of {len(matches):,} completed matches.")
+    st.dataframe(
+        coverage.rename(columns=headings), hide_index=True,
+        column_config={"Date": st.column_config.DateColumn(format="YYYY-MM-DD")},
+    )
+
+    st.subheader("Match sentiment")
+    st.metric("Analyzed comments", f"{len(predictions):,}")
+    if predictions.empty:
+        if not comments_available:
+            st.info("Sentiment data is unavailable because the comments CSV could not be read.")
+        elif comments.empty:
+            st.info("No match comments are available for this selection. Upload a CSV or add local comments.")
+        elif model is None:
+            st.warning(model_message)
+        else:
+            st.info("The selected comments contain no usable text.")
+    else:
+        show_distribution(predictions)
+        observed = shares.loc[analyzed.gt(0)].mul(100).rename(columns=str.title)
+        observed["Date"] = selected["match_date"]
+        observed = observed.sort_values("Date")
+        observed["Match"] = labels
+        sentiment_labels = [label.title() for label in SENTIMENT_COLORS]
+        colors = list(SENTIMENT_COLORS.values())
+        st.markdown("**Sentiment distribution by match**")
+        st.bar_chart(
+            observed, x="Match", y=sentiment_labels, color=colors, stack=True,
+            sort=False, y_label="Share of analyzed comments (%)",
+        )
+        st.markdown("**Sentiment trend by match date**")
+        if observed["Date"].nunique() > 1:
+            st.line_chart(
+                observed, x="Date", y=sentiment_labels, color=colors,
+                x_label="Match date", y_label="Share of analyzed comments (%)",
+            )
+        else:
+            st.caption("The trend needs analyzed comments from at least two match dates.")
+
+    st.subheader("Match details")
+    match_id = st.selectbox("Select a match", selected.index, format_func=labels.get)
+    match = selected.loc[match_id]
+    st.markdown(f"**{match['opponent']} · {match['score']}**")
+    st.caption(f"{match['venue'].title()} · {match['match_result'].title()} · Beşiktaş score first")
+    match_predictions = predictions[predictions["match_id"].eq(match_id)]
+    if match_predictions.empty:
+        st.info(f"Sentiment data unavailable · {coverage.loc[match_id, 'sentiment_data']}")
+    else:
+        st.caption(f"{len(match_predictions):,} analyzed comments")
+        show_distribution(match_predictions)
+    show_outcomes(selected, counts, shares)
+    show_comment_explorer(predictions, selected, labels)
 
 
 def show_result_table(filename, score_columns):
