@@ -81,6 +81,16 @@ The command uses both saved pipelines on the shared academic validation split. I
 
 To evaluate a manually labeled UTF-8 CSV, pass `--challenge /path/to/linguistic_challenge.csv`. Its columns are `text`, `sentiment` (`positive`, `negative`, or `neutral`), and `category`. Categories can include negation, sarcasm, football terminology, mixed sentiment, and spelling variations. Reports for this optional input go to `results/error_analysis/challenge/`.
 
+### Explain linear model predictions
+
+The Model Explainability tab shows fitted class weights and compares both saved pipelines on a comment. A local feature contributes its fitted TF-IDF value multiplied by the coefficient difference between the predicted and runner-up classes. The contributions and intercept difference reconstruct the difference between their raw decision scores. LinearSVC scores are uncalibrated, and its weights describe associations within the fitted model.
+
+Verify the reconstruction from the project root:
+
+```sh
+python -m src.explainability "İyi değil, ama son gol güzeldi."
+```
+
 ### Run the dashboard
 
 From the project root, launch the app with the trained model and reports available locally.

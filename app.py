@@ -8,6 +8,7 @@ import joblib
 import pandas as pd
 import streamlit as st
 
+from src.explainability import MODEL_FILES, LinearExplainer
 from src.preprocess import preprocess_text
 
 
@@ -692,6 +693,165 @@ def error_analysis():
         )
 
 
+@st.cache_resource(show_spinner=False)
+def load_explainer(path):
+    return LinearExplainer(load_model(path))
+
+
+def feature_display(table):
+    display = table.copy()
+    character = display["feature_type"].eq("Character")
+    display.loc[character, "feature"] = display.loc[character, "feature"].str.replace(" ", "␠")
+    return display
+
+
+def show_feature_weights(explainer, sentiment, feature_type, top_n):
+    positive, negative = explainer.strongest_coefficients(sentiment, feature_type, top_n)
+    st.caption("Class weights describe associations in the fitted model. ␠ marks a space in a character feature.")
+    for column, title, weights in zip(st.columns(2), (
+        "Strongest positive weights", "Strongest negative weights",
+    ), (positive, negative)):
+        column.markdown(f"**{title}**")
+        column.dataframe(
+            feature_display(weights)[["feature", "feature_type", "coefficient"]], hide_index=True,
+            column_config={"feature": "Feature", "feature_type": "Type",
+                           "coefficient": st.column_config.NumberColumn("Coefficient", format="%.5f")},
+        )
+
+
+def select_explanation_text():
+    fields = ("text", "source", "true_sentiment", "baseline_prediction", "hybrid_prediction", "comparison_outcome")
+    report = read_result_table("error_analysis/predictions.csv", fields, keep_default_na=False, dtype={"text": str})
+    if report is not None:
+        errors = report.loc[report["comparison_outcome"].ne("Both correct")]
+        if not errors.empty:
+            source = st.radio("Comment source", ("Write a comment", "Validation error example"), horizontal=True)
+            if source == "Validation error example":
+                outcome = st.selectbox("Validation error outcome", sorted(errors["comparison_outcome"].unique()))
+                examples = errors.loc[errors["comparison_outcome"].eq(outcome)]
+                selected = st.selectbox(
+                    "Validation comment", examples.index,
+                    format_func=lambda index: f"{examples.at[index, 'source']} · "
+                    + " ".join(examples.at[index, "text"].split())[:100],
+                )
+                example = examples.loc[selected]
+                st.caption(
+                    f"True label · {example['true_sentiment']} | Saved baseline · {example['baseline_prediction']} | "
+                    f"Saved hybrid · {example['hybrid_prediction']}"
+                )
+                st.text(example["text"])
+                return example["text"]
+    else:
+        st.caption("Saved validation examples are unavailable. Run `python -m src.error_analysis` to produce them.")
+    return st.text_area("Comment to explain", placeholder="Enter a Turkish comment")
+
+
+def show_local_explanation(result, feature_type):
+    prediction = result.prediction
+    st.markdown(
+        f"**Prediction · :{SENTIMENT_COLORS[prediction]}[{prediction.title()}]** "
+        f"· Runner-up · {result.runner_up.title()}"
+    )
+    st.caption("Raw LinearSVC decision scores are uncalibrated. The margin is the predicted score minus the runner-up score.")
+    scores = result.scores.rename_axis("Sentiment").reset_index()
+    st.dataframe(scores, hide_index=True, column_config={
+        "decision_score": st.column_config.NumberColumn("Raw decision score", format="%.8f"),
+    })
+    features, intercept, margin = st.columns(3)
+    features.metric("All feature contributions", f"{result.feature_sum:.8f}")
+    intercept.metric("Intercept difference", f"{result.intercept_difference:.8f}")
+    margin.metric("Decision margin", f"{result.decision_margin:.8f}")
+    error = abs(result.reconstructed_margin - result.decision_margin)
+    st.caption(
+        f"Reconstructed margin {result.reconstructed_margin:.8f} · absolute error {error:.2e}. "
+        "Each feature contributes its TF-IDF value times its coefficient difference."
+    )
+
+    rows = result.contributions
+    if feature_type != "All":
+        rows = rows.loc[rows["feature_type"].eq(feature_type)]
+    strongest = pd.concat([
+        rows.loc[rows["contribution"].gt(0)].nlargest(8, "contribution"),
+        rows.loc[rows["contribution"].lt(0)].nsmallest(8, "contribution"),
+    ])
+    if not strongest.empty:
+        chart = feature_display(strongest)
+        chart["Feature"] = chart["feature_type"] + " · " + chart["feature"]
+        chart["Supports margin"] = chart["contribution"].clip(lower=0)
+        chart["Opposes margin"] = chart["contribution"].clip(upper=0)
+        st.bar_chart(
+            chart, x="Feature", y=["Supports margin", "Opposes margin"], horizontal=True,
+            stack=True, sort=False, color=["#155E75", "#9A3412"], y_label="Contribution to decision margin",
+        )
+    else:
+        st.caption("No nonzero contributions in this feature view.")
+    if not rows.empty:
+        with st.expander("Active feature contributions"):
+            st.dataframe(feature_display(rows)[[
+                "feature", "feature_type", "feature_value", "coefficient_difference", "contribution",
+            ]], hide_index=True, column_config={
+                "feature": "Feature", "feature_type": "Type", "feature_value": "TF-IDF value",
+                "coefficient_difference": "Coefficient difference", "contribution": "Contribution",
+            })
+
+
+def show_explanation_comparison(explanations):
+    st.subheader("Same-comment model comparison")
+    if len(explanations) < 2:
+        st.caption("Both saved pipelines are needed for a side-by-side explanation.")
+        return
+    st.caption("Each model's contributions are relative to its own runner-up.")
+    for column, (name, result) in zip(st.columns(2), explanations.items()):
+        column.markdown(f"**{name} · {result.prediction.title()} vs {result.runner_up.title()}**")
+        column.caption(f"Decision margin {result.decision_margin:.6f} · {len(result.contributions):,} active features")
+        rows = result.contributions
+        top = rows.loc[rows["contribution"].abs().nlargest(5).index]
+        column.dataframe(feature_display(top)[["feature", "feature_type", "contribution"]], hide_index=True,
+                         column_config={"feature": "Feature", "feature_type": "Type", "contribution": "Contribution"})
+
+
+def model_explainability():
+    explainers = {}
+    for label, filename in MODEL_FILES.items():
+        try:
+            explainers[label] = load_explainer(ROOT / "models" / filename)
+        except FileNotFoundError:
+            st.caption(f"{label} model unavailable · `models/{filename}`")
+        except Exception as exc:
+            st.warning(f"Could not inspect the {label.lower()} model. {exc}")
+    if not explainers:
+        st.info("Place the saved LinearSVC pipelines in the models directory to view explanations.")
+        return
+
+    st.subheader("Global feature weights")
+    model_picker, class_picker, type_picker, count_picker = st.columns(4)
+    selected = model_picker.selectbox("Explanation model", list(explainers))
+    explainer = explainers[selected]
+    types = ["All", *explainer.features["feature_type"].unique()]
+    sentiment = class_picker.selectbox("Sentiment class", explainer.classes, format_func=str.title)
+    feature_type = type_picker.selectbox("Global feature type", types)
+    top_n = count_picker.slider("Top features per sign", min_value=1, max_value=30, value=10)
+    show_feature_weights(explainer, sentiment, None if feature_type == "All" else feature_type, top_n)
+
+    st.subheader("Local decision explanation")
+    comment = select_explanation_text()
+    if not comment.strip():
+        return
+    if not preprocess_text(comment):
+        st.info("Enter a comment with text to explain after preprocessing.")
+        return
+    explanations = {}
+    for name, candidate in explainers.items():
+        try:
+            explanations[name] = candidate.explain(comment)
+        except ValueError as exc:
+            st.warning(f"{name} explanation unavailable. {exc}")
+    if selected in explanations:
+        local_type = st.selectbox("Local feature type", types)
+        show_local_explanation(explanations[selected], local_type)
+    show_explanation_comparison(explanations)
+
+
 def main():
     st.set_page_config(page_title="Beşiktaş Sentiment Analysis", layout="wide")
     st.title("Beşiktaş Sentiment Analysis")
@@ -704,8 +864,8 @@ def main():
         model = None
         model_message = "The saved model could not be loaded. Check the local environment and model file."
 
-    analysis, matches, performance, errors = st.tabs(
-        ("Sentiment Analysis", "Match Dashboard", "Model Performance", "Error Analysis")
+    analysis, matches, performance, errors, explainability = st.tabs(
+        ("Sentiment Analysis", "Match Dashboard", "Model Performance", "Error Analysis", "Model Explainability")
     )
     with analysis:
         if model is None:
@@ -722,6 +882,8 @@ def main():
         model_performance(model)
     with errors:
         error_analysis()
+    with explainability:
+        model_explainability()
 
 
 if __name__ == "__main__":
