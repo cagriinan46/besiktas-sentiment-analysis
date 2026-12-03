@@ -7,7 +7,9 @@ from pathlib import Path
 import joblib
 import pandas as pd
 import streamlit as st
+from sklearn.pipeline import Pipeline
 
+from src.artifact_integrity import BUNDLES, file_stamp, reports_match, sha256_file
 from src.dashboard_charts import (
     MATRIX_PALETTE,
     SENTIMENT_PALETTE,
@@ -23,7 +25,8 @@ from src.preprocess import preprocess_text
 
 
 ROOT = Path(__file__).resolve().parent
-MODEL_PATH = ROOT / "models" / "best_model.joblib"
+MODEL_DIR = ROOT / "models"
+MODEL_PATH = MODEL_DIR / "best_model.joblib"
 MATCH_PATH = ROOT / "data" / "matches.csv"
 COMMENTS_PATH = ROOT / "data" / "raw_comments.csv"
 RESULTS_DIR = ROOT / "results"
@@ -44,15 +47,57 @@ METRICS = {
     "macro_recall": "Macro recall",
     "macro_f1": "Macro F1",
 }
+REPORT_SCORES = {
+    *METRICS, "fsmtsad_macro_f1", "biltweetnews_macro_f1", "academic_macro_f1", "adapted_macro_f1",
+    "precision", "recall", "f1-score", "baseline_error_rate", "hybrid_error_rate",
+}
+REPORT_COUNTS = {"rank", "samples", "feature_count", "support", "fold", "count", "token_count"}
+REPORT_LABELS = {
+    "model", "configuration", "feature", "source", "label", "evaluation_set",
+    "true_sentiment", "predicted_sentiment", "baseline_prediction", "hybrid_prediction", "comparison_outcome",
+}
+NULLABLE_SCORES = {"fsmtsad_macro_f1", "biltweetnews_macro_f1", "baseline_error_rate", "hybrid_error_rate"}
+REPORT_BUNDLES = {name: bundle for bundle, (_, reports) in BUNDLES.items() for name in reports}
+REPORT_NAMES = {
+    "baseline": "Academic baseline", "features": "Feature comparison", "errors": "Validation error analysis",
+    "challenge": "Linguistic challenge", "domain": "Football domain adaptation",
+}
 
 
 @st.cache_resource(show_spinner=False)
-def load_model(path):
-    return joblib.load(path)
+def load_model(path, revision):
+    model = joblib.load(path)
+    if (not isinstance(model, Pipeline) or "classifier" not in model.named_steps
+            or set(model.classes_) != set(SENTIMENT_COLORS)):
+        raise ValueError("Expected a fitted sentiment pipeline with all three project labels.")
+    return model
+
+
+@st.cache_data(show_spinner=False)
+def cached_digest(path, revision):
+    return sha256_file(path)
+
+
+def reports_current(bundle):
+    return reports_match(bundle, MODEL_DIR, RESULTS_DIR, digest=lambda path: cached_digest(path, file_stamp(path)))
+
+
+def result_path(filename):
+    if not reports_current(REPORT_BUNDLES[filename]):
+        raise ValueError("The saved report bundle could not be verified.")
+    return RESULTS_DIR / filename
+
+
+def warn_mismatched_reports(*bundles):
+    for bundle in bundles:
+        if not reports_current(bundle):
+            st.warning(f"{REPORT_NAMES[bundle]} reports could not be verified. Restore the files from the same run.")
 
 
 def read_comments(source, required_columns):
     comments = pd.read_csv(source, encoding="utf-8-sig", dtype=str, keep_default_na=False)
+    if not isinstance(comments.index, pd.RangeIndex):
+        raise ValueError("CSV rows must match the header.")
     missing = [column for column in required_columns if column not in comments]
     if missing:
         raise ValueError(f"Missing CSV columns: {', '.join(missing)}.")
@@ -213,15 +258,17 @@ def sentiment_shares(counts):
     return counts.div(totals.where(totals.ne(0)), axis=0)
 
 
-def show_outcomes(matches, counts, shares):
+def show_outcomes(matches, counts, shares, analysis_known):
     st.subheader("Sentiment by match outcome")
     outcome = matches["match_result"]
     pooled = counts.groupby(outcome).sum().reindex(RESULTS, fill_value=0)
     average = shares.groupby(outcome).mean().reindex(RESULTS)
+    known = analysis_known.groupby(outcome).all().reindex(RESULTS, fill_value=True)
+    covered = counts.sum(axis=1).gt(0).groupby(outcome).sum().reindex(RESULTS, fill_value=0)
     coverage = pd.DataFrame({
         "Matches": outcome.value_counts().reindex(RESULTS, fill_value=0),
-        "Matches with predictions": counts.sum(axis=1).gt(0).groupby(outcome).sum().reindex(RESULTS, fill_value=0),
-        "Analyzed comments": pooled.sum(axis=1),
+        "Matches with predictions": covered.astype("Int64").where(known),
+        "Analyzed comments": pooled.sum(axis=1).astype("Int64").where(known),
     })
     st.dataframe(coverage.rename(index=str.title).rename_axis("Result"))
     st.caption(
@@ -307,7 +354,7 @@ def match_dashboard(model, model_message):
         source = BytesIO(upload.getvalue()) if upload is not None else COMMENTS_PATH
         comments = read_comments(source, COMMENT_COLUMNS)
     except FileNotFoundError:
-        pass
+        comments_available = False
     except (OSError, ValueError) as exc:
         st.warning(f"Could not read match comments. {exc}")
         comments_available = False
@@ -326,11 +373,12 @@ def match_dashboard(model, model_message):
     shares = sentiment_shares(counts)
     received = comments["match_id"].value_counts().reindex(selected.index, fill_value=0)
     analyzed = counts.sum(axis=1)
+    analysis_known = comments_available & (received.eq(0) | (model is not None))
 
     st.subheader("Match results and comment coverage")
     coverage = selected[["match_date", "opponent", "score", "match_result", "venue"]].assign(
         comments=received if comments_available else pd.NA,
-        analyzed_comments=analyzed,
+        analyzed_comments=analyzed.astype("Int64").where(analysis_known),
         sentiment_data="Available",
     )
     coverage.loc[analyzed.eq(0), "sentiment_data"] = "No usable comments" if model is not None else "Model unavailable"
@@ -340,10 +388,10 @@ def match_dashboard(model, model_message):
         "match_result": "Result", "comments": "Comments", "analyzed_comments": "Analyzed",
         "sentiment_data": "Sentiment data",
     }
-    st.caption(
-        f"Showing {len(selected):,} of {len(matches):,} completed matches. "
-        f"Sentiment coverage · {analyzed.gt(0).sum():,} of {len(selected):,} selected matches."
+    coverage_note = (
+        f"{analyzed.gt(0).sum():,} of {len(selected):,} selected matches" if analysis_known.all() else "unavailable"
     )
+    st.caption(f"Showing {len(selected):,} of {len(matches):,} completed matches. Sentiment coverage · {coverage_note}.")
     match_table = coverage.assign(
         match_result=coverage["match_result"].str.title(), venue=coverage["venue"].str.title(),
     ).rename(columns=headings)
@@ -357,10 +405,11 @@ def match_dashboard(model, model_message):
     )
 
     st.subheader("Match sentiment")
-    st.caption(f"Analyzed comments · {len(predictions):,} | Matches covered · {analyzed.gt(0).sum():,}")
+    if analysis_known.all():
+        st.caption(f"Analyzed comments · {len(predictions):,} | Matches covered · {analyzed.gt(0).sum():,}")
     if predictions.empty:
         if not comments_available:
-            st.info("Sentiment data is unavailable because the comments CSV could not be read.")
+            st.info("Match comments are unavailable. Upload a CSV or add local comments.")
         elif comments.empty:
             st.info("No match comments are available for this selection. Upload a CSV or add local comments.")
         elif model is None:
@@ -398,16 +447,38 @@ def match_dashboard(model, model_message):
     else:
         st.caption(f"{len(match_predictions):,} analyzed comments")
         show_distribution(match_predictions)
-    show_outcomes(selected, counts, shares)
+    show_outcomes(selected, counts, shares, analysis_known)
     show_comment_explorer(predictions, selected, labels)
 
 
-def read_result_table(filename, columns, **options):
+def read_result_table(filename, columns, *, unique=(), **options):
     try:
-        table = pd.read_csv(RESULTS_DIR / filename, **options)
+        table = pd.read_csv(result_path(filename), **options)
     except (OSError, ValueError):
         return None
-    return table if not table.empty and set(columns).issubset(table.columns) else None
+    if table.empty or not isinstance(table.index, pd.RangeIndex) or not set(columns).issubset(table.columns):
+        return None
+    for column in REPORT_LABELS.intersection(columns):
+        if not table[column].map(report_label).all():
+            return None
+    if unique and table.duplicated(subset=list(unique)).any():
+        return None
+    for column in (REPORT_SCORES | REPORT_COUNTS | {"training_seconds", "macro_f1_gain_pp"}).intersection(columns):
+        values = pd.to_numeric(table[column], errors="coerce")
+        if pd.api.types.is_bool_dtype(values):
+            return None
+        missing = table[column].isna() | table[column].eq("")
+        if (values.isna() & ~missing).any() or (missing.any() and column not in NULLABLE_SCORES):
+            return None
+        present = values.dropna()
+        if present.abs().eq(float("inf")).any():
+            return None
+        if column in REPORT_SCORES and not present.between(0, 1).all():
+            return None
+        if column in REPORT_COUNTS and (present.lt(0).any() or present.mod(1).ne(0).any()):
+            return None
+        table[column] = values
+    return table
 
 
 def show_score_table(table, score_columns, **column_labels):
@@ -420,18 +491,34 @@ def show_score_table(table, score_columns, **column_labels):
 
 def show_result_image(filename, caption):
     try:
-        image = (RESULTS_DIR / filename).read_bytes()
+        image = result_path(filename).read_bytes()
         st.image(image, caption=caption, width="content")
-    except (OSError, st.errors.StreamlitAPIException):
+    except (OSError, ValueError, st.errors.StreamlitAPIException):
         st.caption(f"{filename} is unavailable.")
 
 
 def read_result_summary(filename):
     try:
-        summary = json.loads((RESULTS_DIR / filename).read_text(encoding="utf-8"))
+        summary = json.loads(result_path(filename).read_text(encoding="utf-8"))
         return summary if isinstance(summary, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def report_label(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def report_count(value):
+    return type(value) is int and value >= 0
+
+
+def report_score(value):
+    return type(value) in (int, float) and 0 <= value <= 1
+
+
+def report_identity(summary):
+    return isinstance(summary, dict) and all(report_label(summary.get(field)) for field in ("model", "configuration"))
 
 
 def show_experiment_overview(summary, baseline, winner, deployed_model):
@@ -442,15 +529,16 @@ def show_experiment_overview(summary, baseline, winner, deployed_model):
         classifier = type(deployed_model.named_steps["classifier"]).__name__
         st.markdown(f"**Deployed model · {classifier}** from `models/best_model.joblib`")
 
-    try:
-        sizes = [int(summary["academic_split_sizes"][split]) for split in ("train", "validation", "test")]
-    except (KeyError, TypeError, ValueError):
-        st.caption("Academic split sizes are unavailable.")
-    else:
+    split_sizes = summary.get("academic_split_sizes")
+    splits = ("train", "validation", "test")
+    if isinstance(split_sizes, dict) and all(report_count(split_sizes.get(split)) for split in splits):
+        sizes = [split_sizes[split] for split in splits]
         for column, label, size in zip(
             st.columns(4), ("Academic dataset", "Training", "Validation", "Test"), (sum(sizes), *sizes)
         ):
             column.metric(label, f"{size:,}", border=True)
+    else:
+        st.caption("Academic split sizes are unavailable.")
 
     baseline_column, feature_column, difference_column = st.columns((2, 2, 1))
     if baseline is not None:
@@ -480,9 +568,11 @@ def show_algorithm_comparison(algorithms):
     else:
         labels = {"configuration": "Training configuration", "model": "Classifier", "samples": "Comments"}
         overall = algorithms.loc[algorithms["source"].eq("overall")].drop(columns="source")
-        if not overall.empty:
+        if overall.empty:
+            st.caption("Overall validation scores are unavailable.")
+        else:
             st.altair_chart(algorithm_scores(overall), width="stretch")
-        show_score_table(overall, METRICS, **labels)
+            show_score_table(overall, METRICS, **labels)
         with st.expander("Per-source algorithm validation scores"):
             sources = algorithms.loc[algorithms["source"].ne("overall")]
             show_score_table(sources, METRICS, source="Validation source", **labels)
@@ -555,17 +645,14 @@ def show_source_comparison(algorithms, baseline, winner):
 
 def show_academic_test(summary):
     st.subheader("Academic test evaluation · baseline")
-    try:
-        samples = int(summary["samples"])
-        scores = [float(summary[key]) for key in METRICS]
-        model, configuration = summary["model"], summary["configuration"]
-    except (ValueError, KeyError, TypeError):
+    if (not report_identity(summary) or not report_count(summary.get("samples"))
+            or not all(report_score(summary.get(key)) for key in METRICS)):
         st.info("Academic test metrics are unavailable. Run `python -m src.train` to generate them.")
     else:
-        st.markdown(f"**Baseline test model · {model}**")
-        st.caption(f"{configuration} training · {samples:,} academic test comments")
-        for column, label, score in zip(st.columns(4), METRICS.values(), scores):
-            column.metric(label, f"{score:.2%}", border=True)
+        st.markdown(f"**Baseline test model · {summary['model']}**")
+        st.caption(f"{summary['configuration']} training · {summary['samples']:,} academic test comments")
+        for column, (key, label) in zip(st.columns(4), METRICS.items()):
+            column.metric(label, f"{summary[key]:.2%}", border=True)
 
     report, confusion = st.columns(2)
     with report:
@@ -592,29 +679,35 @@ def show_domain_test_details(tests):
         report = read_result_table(
             "domain_adaptation/test_classification_reports.csv",
             (*identity, "label", "precision", "recall", "f1-score", "support"),
+            unique=(*identity, "label"),
         )
         matrices = read_result_table(
             "domain_adaptation/test_confusion_matrices.csv",
             (*identity, "true_sentiment", "predicted_sentiment", "count"),
+            unique=(*identity, "true_sentiment", "predicted_sentiment"),
         )
         def selected_rows(table):
+            if table is None:
+                return pd.DataFrame()
             return table.loc[table[list(identity)].eq(dict(zip(identity, (evaluation, *selected)))).all(axis=1)]
 
         left, right = st.columns(2)
         with left:
-            if report is None:
+            report = selected_rows(report)
+            if report.empty:
                 st.caption("Saved classification report unavailable.")
             else:
                 show_score_table(
-                    selected_rows(report)[["label", "precision", "recall", "f1-score", "support"]],
+                    report[["label", "precision", "recall", "f1-score", "support"]],
                     {"precision": "Precision", "recall": "Recall", "f1-score": "F1"},
                     label="Label", support="Comments",
                 )
         with right:
-            if matrices is None:
+            matrices = selected_rows(matrices)
+            if matrices.empty:
                 st.caption("Saved confusion matrix unavailable.")
             else:
-                matrix = selected_rows(matrices).pivot(
+                matrix = matrices.pivot(
                     index="true_sentiment", columns="predicted_sentiment", values="count"
                 )
                 st.caption("Confusion matrix · rows are true labels, columns are predictions.")
@@ -625,12 +718,18 @@ def show_domain_evaluation():
     st.subheader("Football-specific evaluation")
     directory = "domain_adaptation"
     summary = read_result_summary(f"{directory}/summary.json")
-    if not summary:
+    winner = summary.get("winner")
+    development, held_out = summary.get("football_development"), summary.get("football_test")
+    if (
+        not report_identity(winner) or not report_label(winner.get("feature"))
+        or not report_score(summary.get("validation_macro_f1"))
+        or not all(isinstance(split, dict) and all(report_count(split.get(field)) for field in ("samples", "matches"))
+                   for split in (development, held_out))
+    ):
         st.info("Football-specific evaluation metrics are unavailable. Run `python -m src.domain_adaptation` "
                 "after preparing labeled football development and test splits.")
         return
 
-    winner = summary["winner"]
     st.markdown(
         f"**Selected by football validation · {winner['model']} · {winner['feature']} · {winner['configuration']}**"
     )
@@ -639,7 +738,8 @@ def show_domain_evaluation():
     validation = read_result_table(f"{directory}/validation_metrics.csv", ("rank", "configuration", *METRICS))
     folds = read_result_table(f"{directory}/validation_folds.csv", ("fold", "held_out_match", *METRICS))
     tests = read_result_table(
-        f"{directory}/test_metrics.csv", ("evaluation_set", "configuration", "feature", "model", *METRICS)
+        f"{directory}/test_metrics.csv", ("evaluation_set", "configuration", "feature", "model", *METRICS),
+        unique=("evaluation_set", "configuration", "feature", "model"),
     )
     comparisons = read_result_table(
         f"{directory}/adaptation_comparison.csv",
@@ -652,16 +752,16 @@ def show_domain_evaluation():
     }
 
     st.markdown("### Football development validation")
-    development = summary["football_development"]
     st.caption(f"{development['samples']:,} comments across {development['matches']} matches. One match held out per fold.")
-    if validation is not None:
+    if validation is None:
+        st.caption("Saved football validation metrics are unavailable.")
+    else:
         show_score_table(validation, METRICS, rank="Rank", **labels)
     if folds is not None:
         with st.expander("Per-match validation scores and class support"):
             show_score_table(folds, METRICS, held_out_match="Held-out match ID", **labels)
 
     st.markdown("### Independent test results")
-    held_out = summary["football_test"]
     st.caption(f"Football test · {held_out['samples']:,} comments across {held_out['matches']} matches. "
                "The frozen academic test is reported for the selected configuration.")
     if tests is not None:
@@ -681,12 +781,17 @@ def show_domain_evaluation():
 
 def model_performance(deployed_model):
     summary = read_result_summary("test_metrics.json")
-    algorithms = read_result_table("metrics.csv", ("configuration", "model", "source", "samples", *METRICS))
+    algorithms = read_result_table(
+        "metrics.csv", ("configuration", "model", "source", "samples", *METRICS),
+        unique=("configuration", "model", "source"),
+    )
     features = read_result_table("feature_comparison.csv", (
         "rank", "feature", "model", "feature_count", "training_seconds", "convergence_warning",
         *METRICS, "fsmtsad_macro_f1", "biltweetnews_macro_f1",
-    ))
-    baseline = summary if {"model", "configuration", "validation_macro_f1"}.issubset(summary) else None
+    ), unique=("feature", "model"))
+    baseline = (
+        summary if report_identity(summary) and report_score(summary.get("validation_macro_f1")) else None
+    )
     if baseline is None and algorithms is not None:
         overall = algorithms.loc[algorithms["source"].eq("overall")]
         if not overall.empty:
@@ -706,6 +811,21 @@ def model_performance(deployed_model):
     show_domain_evaluation()
 
 
+def valid_error_summary(summary):
+    models, outcomes = summary.get("models"), summary.get("outcomes")
+    return (
+        report_count(summary.get("samples"))
+        and isinstance(models, dict) and bool(models)
+        and all(
+            report_label(name) and isinstance(values, dict) and report_label(values.get("artifact"))
+            and all(report_score(values.get(metric)) for metric in METRICS)
+            for name, values in models.items()
+        )
+        and isinstance(outcomes, dict) and bool(outcomes)
+        and all(report_label(name) and report_count(count) for name, count in outcomes.items())
+    )
+
+
 def show_error_summary(summary):
     st.caption(f"{summary['samples']:,} labeled comments · both models evaluated on the same rows")
     model_scores = pd.DataFrame([
@@ -720,7 +840,7 @@ def show_error_summary(summary):
 def show_error_confusions():
     st.subheader("Confusion matrices")
     fields = ("model", "true_sentiment", "predicted_sentiment", "count")
-    matrices = read_result_table("error_analysis/confusion_matrices.csv", fields)
+    matrices = read_result_table("error_analysis/confusion_matrices.csv", fields, unique=fields[:-1])
     if matrices is None:
         st.caption("Saved confusion matrices are unavailable.")
     else:
@@ -762,7 +882,9 @@ def show_prediction_explorer():
         "text", "source", "true_sentiment", "baseline_prediction", "hybrid_prediction",
         "baseline_correct", "hybrid_correct", "token_count", "comparison_outcome", "negation_heuristic",
     )
-    predictions = read_result_table("error_analysis/predictions.csv", columns, keep_default_na=False)
+    predictions = read_result_table(
+        "error_analysis/predictions.csv", columns, keep_default_na=False, dtype={"text": str},
+    )
     if predictions is None:
         st.caption("Saved predictions are unavailable.")
         return
@@ -811,7 +933,7 @@ def show_prediction_explorer():
 def error_analysis():
     st.subheader("Academic validation error analysis")
     summary = read_result_summary("error_analysis/summary.json")
-    if not summary:
+    if not valid_error_summary(summary):
         st.info("Saved validation error reports are unavailable. Run `python -m src.error_analysis`.")
     else:
         show_error_summary(summary)
@@ -829,13 +951,17 @@ def error_analysis():
             "Linguistic interpretation of individual errors requires manual review."
         )
         with st.expander("Negation markers used"):
-            st.write(", ".join(summary.get("negation_markers", ())))
+            markers = summary.get("negation_markers")
+            if isinstance(markers, list) and all(report_label(marker) for marker in markers):
+                st.write(", ".join(markers))
+            else:
+                st.caption("Saved negation markers are unavailable.")
         show_error_breakdown("by_negation.csv", "negation_heuristic", "Heuristic group")
         show_prediction_explorer()
 
     st.subheader("Linguistic challenge · manually labeled")
     challenge = read_result_summary("error_analysis/challenge/summary.json")
-    if challenge:
+    if valid_error_summary(challenge):
         show_error_summary(challenge)
         show_error_breakdown("challenge/by_category.csv", "category", "Challenge category")
     else:
@@ -846,8 +972,8 @@ def error_analysis():
 
 
 @st.cache_resource(show_spinner=False)
-def load_explainer(path):
-    return LinearExplainer(load_model(path))
+def load_explainer(path, revision):
+    return LinearExplainer(load_model(path, revision))
 
 
 def feature_display(table):
@@ -966,8 +1092,9 @@ def show_explanation_comparison(explanations):
 def model_explainability():
     explainers = {}
     for label, filename in MODEL_FILES.items():
+        path = MODEL_DIR / filename
         try:
-            explainers[label] = load_explainer(ROOT / "models" / filename)
+            explainers[label] = load_explainer(path, file_stamp(path))
         except FileNotFoundError:
             st.caption(f"{label} model unavailable · `models/{filename}`")
         except Exception as exc:
@@ -1008,13 +1135,19 @@ def model_explainability():
 def main():
     st.set_page_config(page_title="Beşiktaş Sentiment Analysis", layout="wide")
     model_message = "The sentiment model is unavailable. Run `python -m src.train` to create it."
+    revision = None
     try:
-        model = load_model(MODEL_PATH)
+        revision = file_stamp(MODEL_PATH)
+        model = load_model(MODEL_PATH, revision)
     except FileNotFoundError:
         model = None
     except Exception:
         model = None
         model_message = "The saved model could not be loaded. Check the local environment and model file."
+    if revision != st.session_state.get("prediction_model_revision"):
+        for key in ("single_prediction", "batch_predictions"):
+            st.session_state.pop(key, None)
+        st.session_state["prediction_model_revision"] = revision
 
     title, status = st.columns((3, 1), gap="large", vertical_alignment="center")
     title.title("Beşiktaş Sentiment Analysis")
@@ -1048,9 +1181,11 @@ def main():
         match_dashboard(model, model_message)
     with performance:
         st.caption("Review validation experiments, the deployed pipeline, and held-out evaluations.")
+        warn_mismatched_reports("baseline", "features", "domain")
         model_performance(model)
     with errors:
         st.caption("Compare baseline and hybrid predictions on the same validation comments.")
+        warn_mismatched_reports("errors", "challenge")
         error_analysis()
     with explainability:
         st.caption("Inspect fitted feature weights and see which features moved a comment’s decision margin.")

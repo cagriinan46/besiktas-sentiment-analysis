@@ -3,6 +3,8 @@
 import argparse
 import json
 import sys
+from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 
 import joblib
@@ -13,6 +15,7 @@ from sklearn.metrics import confusion_matrix
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from src.artifact_integrity import write_report_manifest
 from src.preprocess import preprocess_text, tokenize
 from src.train import LABELS, MODEL_DIR, RESULTS_DIR, load_splits, scores
 
@@ -116,10 +119,12 @@ def main():
     parser.add_argument("--challenge", type=Path, help="Optional, manually labeled CSV with text, sentiment, category.")
     args = parser.parse_args()
 
-    models = {}
+    models, model_digests = {}, {}
     for name, filename in MODEL_FILES.items():
         try:
-            models[name] = joblib.load(MODEL_DIR / filename)
+            contents = (MODEL_DIR / filename).read_bytes()
+            models[name] = joblib.load(BytesIO(contents))
+            model_digests[f"models/{filename}"] = sha256(contents).hexdigest()
         except Exception as exc:
             parser.error(f"Could not load models/{filename}: {exc}")
     try:
@@ -142,12 +147,14 @@ def main():
         "by_length.csv": error_rates(academic, "token_length_group"),
         "by_negation.csv": error_rates(academic, "negation_heuristic"),
     }, negation_markers=sorted(NEGATION_MARKERS))
+    write_report_manifest("errors", MODEL_DIR, RESULTS_DIR, model_digests=model_digests)
 
     if challenge is not None:
         predictions, _ = predict_comparison(challenge, models, "category")
         write_report(REPORT_DIR / "challenge", "manual_linguistic_challenge", predictions, {
             "by_category.csv": error_rates(predictions, "category"),
         })
+        write_report_manifest("challenge", MODEL_DIR, RESULTS_DIR, model_digests=model_digests)
 
 
 if __name__ == "__main__":

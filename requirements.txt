@@ -1,6 +1,8 @@
-pandas
+pandas>=2.1
 numpy
-scikit-learn
+scikit-learn==1.9.1
 matplotlib
-streamlit
+streamlit==1.67.0
 joblib
+scipy
+altair

@@ -16,6 +16,7 @@ from sklearn.pipeline import FeatureUnion, Pipeline
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from src.artifact_integrity import write_report_manifest
 from src.preprocess import preprocess_text, tokenize
 from src.train import MODEL_DIR, RESULTS_DIR, load_splits, make_classifiers, make_word_tfidf, scores
 
@@ -148,6 +149,7 @@ def main():
     results.to_csv(RESULTS_DIR / "feature_comparison.csv", index=False)
     save_chart(results, extractors)
     joblib.dump(best_pipeline, MODEL_DIR / "best_feature_model.joblib")
+    write_report_manifest("features", MODEL_DIR, RESULTS_DIR)
     winner = results.iloc[0]
     print(f"Winner: {winner['feature']} | {winner['model']} | macro F1 {winner['macro_f1']:.4f}")
     print(f"Elapsed: {perf_counter() - started:.2f} s")

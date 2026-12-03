@@ -38,7 +38,9 @@ def import_texts(match_id, source, lines, *, data_dir=DATA_DIR):
     raw_path = data_dir / "raw_comments.csv"
     with comment_lock(data_dir):
         rows = read_comments(raw_path, RAW_FIELDS) if raw_path.exists() else []
-        known_ids = index_by_id([row for row in rows if row["text"].strip()], raw_path.name)
+        known_ids = index_by_id(
+            (row for row in rows if row["comment_id"].strip() or row["text"].strip()), raw_path.name
+        )
         seen = {text_key(row["text"]) for row in rows if row["match_id"].strip() == match_id}
 
         added = 0

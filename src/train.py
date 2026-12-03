@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
 
+from src.artifact_integrity import write_report_manifest
 # A stable module name lets joblib reload these functions from the project root.
 from src.preprocess import preprocess_text, tokenize
 
@@ -45,9 +46,9 @@ ACADEMIC_SPLITS = ("train", "validation", "test")
 ACADEMIC_MANIFEST_SHA256 = "7a839a35b210260619fed4af34a2f8e08a823c3899ed383a23be9a05c2b8fe8e"
 
 
-def read_samples(filename, source):
+def read_samples(filename, source, extra_columns=()):
     samples = pd.read_csv(
-        DATA_DIR / filename, usecols=["text", "sentiment"], dtype=str, keep_default_na=False
+        DATA_DIR / filename, usecols=["text", "sentiment", *extra_columns], dtype=str, keep_default_na=False
     )
     unknown = sorted(set(samples["sentiment"]) - set(LABELS))
     if unknown:
@@ -137,19 +138,34 @@ def load_splits(include_football):
     if not include_football:
         return train, validation, test, clean.iloc[:0]
 
+    from src.prepare_football_dataset import MIN_DEVELOPMENT_MATCHES, validate_test_match_outcomes
+
     football_test = DATA_DIR / "football_test.csv"
     if not football_test.exists():
         raise ValueError("Prepare football_test.csv before adding football training data.")
-    texts = pd.read_csv(football_test, usecols=["text"], dtype=str, keep_default_na=False)
-    held_out = set(texts["text"].map(preprocess_text)) - {""}
-    if not held_out:
-        raise ValueError("Prepare a nonempty football_test.csv before adding football training data.")
+    held_out_rows = read_samples(football_test.name, "Football", ("match_id", "match_result"))
+    development = read_samples("football_train.csv", "Football", ("match_id",))
+    for rows in (held_out_rows, development):
+        rows["match_id"] = rows["match_id"].str.strip()
+        if rows["match_id"].eq("").any():
+            raise ValueError("Football splits require nonempty match IDs.")
+    outcomes = held_out_rows[["match_id", "match_result"]].drop_duplicates().set_index("match_id")["match_result"]
+    if not outcomes.index.is_unique:
+        raise ValueError("Football test contains inconsistent results for a match.")
+    validate_test_match_outcomes(outcomes)
+    if set(outcomes.index) & set(development["match_id"]):
+        raise ValueError("Football development and test share match IDs.")
+
+    normalized_test = held_out_rows["text"].map(preprocess_text)
+    if normalized_test.eq("").any() or not normalized_test.is_unique or set(held_out_rows["sentiment"]) != set(LABELS):
+        raise ValueError("Football test needs unique nonempty texts and all three sentiments. Reprepare the split.")
+    held_out = set(normalized_test)
     academic_texts = set(academic["text"].map(preprocess_text))
     if held_out & academic_texts:
         raise ValueError("Football test overlaps the frozen academic corpus. Reprepare the football splits.")
-    football = clean_samples(read_samples("football_train.csv", "Football"), held_out | academic_texts)
-    if football.empty:
-        raise ValueError("No unique football training texts remained after cleaning.")
+    football = clean_samples(development, held_out | academic_texts)
+    if football["match_id"].nunique() < MIN_DEVELOPMENT_MATCHES:
+        raise ValueError("At least two football development matches need unique training texts.")
     return train, validation, test, football
 
 
@@ -298,6 +314,7 @@ def main():
     report.to_csv(RESULTS_DIR / "classification_report.csv", index_label="label")
     (RESULTS_DIR / "test_metrics.json").write_text(json.dumps(test_summary, indent=2) + "\n", encoding="utf-8")
     joblib.dump(pipeline, MODEL_DIR / "best_model.joblib")
+    write_report_manifest("baseline", MODEL_DIR, RESULTS_DIR)
     print(json.dumps(test_summary, indent=2))
     print(f"Elapsed: {perf_counter() - started:.2f} s")
 

@@ -16,8 +16,10 @@ from sklearn.pipeline import Pipeline
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from src.artifact_integrity import write_report_manifest
 from src.compare_features import make_hybrid_tfidf
 from src.label_comments import LABELED_FIELDS, read_comments
+from src.prepare_football_dataset import MIN_DEVELOPMENT_MATCHES, OUTCOMES, validate_test_match_outcomes
 from src.preprocess import preprocess_text
 from src.train import DATA_DIR, LABELS, MODEL_DIR, RESULTS_DIR, load_splits, make_classifiers, make_word_tfidf, scores
 
@@ -63,7 +65,7 @@ def validate_football(rows, name, min_matches):
     frame["match_id"] = frame["match_id"].str.strip()
     if frame["match_id"].eq("").any() or frame["match_id"].nunique() < min_matches:
         raise ValueError(f"{name} needs at least {min_matches} distinct, nonempty match IDs.")
-    if not frame["match_result"].isin(["win", "draw", "loss"]).all():
+    if not frame["match_result"].isin(OUTCOMES).all():
         raise ValueError(f"{name} match results must be win, draw, or loss.")
     if frame.groupby("match_id")["match_result"].nunique().gt(1).any():
         raise ValueError(f"{name} contains inconsistent results for a match.")
@@ -204,8 +206,9 @@ def main():
         if not development_rows or not test_rows:
             print(NO_FOOTBALL_DATA)
             return
-        development = validate_football(development_rows, "Football development", min_matches=2)
-        football_test = validate_football(test_rows, "Football test", min_matches=1)
+        development = validate_football(development_rows, "Football development", min_matches=MIN_DEVELOPMENT_MATCHES)
+        football_test = validate_football(test_rows, "Football test", min_matches=len(OUTCOMES))
+        validate_test_match_outcomes(football_test.drop_duplicates("match_id")["match_result"])
         academic_train, academic_validation, academic_test, _ = load_splits(include_football=False)
         check_separation(development, football_test, (academic_train, academic_validation, academic_test))
     except (OSError, ValueError, csv.Error) as exc:
@@ -242,6 +245,7 @@ def main():
         table.to_csv(directory / name, index=False)
     joblib.dump(pipeline, MODEL_DIR / "best_domain_model.joblib")
     (directory / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    write_report_manifest("domain", MODEL_DIR, RESULTS_DIR)
     print(f"Selected {winner.configuration} | {winner.feature} | {winner.model} "
           f"with football OOF macro F1 {top['macro_f1']:.4f}.")
     print("Saved validation and independent test reports to results/domain_adaptation/.")

@@ -44,7 +44,7 @@ Use a match ID from the generated CSV and save one comment per line in each UTF-
 
 Target **400 genuine Turkish comments across eight distinct Beşiktaş matches**, with **50 eligible comments per match**. Plan three held-out matches covering one win, one draw, and one loss before using the data for model development.
 
-- Collect manually from freely accessible sources with appropriate reuse permission, or accept voluntary fan submissions with consent for this project. Keep a local record of the source URL or anonymous batch ID, collection date, method, and permission or consent basis. The annotation tool stores the method and provenance in each row's `source` field.
+- Collect manually from freely accessible sources with appropriate reuse permission, or accept voluntary fan submissions with consent for this project. Keep source files and a local record of the source URL or anonymous batch ID, collection date, method, and permission or consent basis under `data/`. The annotation tool stores the method and provenance in each row's `source` field.
 - Collect genuine comments relevant to the selected match. Omit usernames, account links, and other unnecessary identifiers from the comment text, and keep the raw and labeled files local.
 - Label the expressed sentiment toward Beşiktaş or its performance. **Positive** covers praise, approval, or satisfaction. **Negative** covers criticism, disapproval, or frustration. **Neutral** covers factual comments or balanced mixed sentiment with no dominant stance. Use the dominant sentiment for clearly mixed comments, and skip ambiguous wording or unclear sarcasm for later review. Base every label on the comment; match scores and outcomes are metadata.
 
@@ -60,7 +60,7 @@ Select a match, enter the provenance, and paste one comment per line under **Imp
 python -m src.prepare_football_dataset --test-matches sl-2627-away-konyaspor sl-2627-home-galatasaray sl-2627-away-trabzonspor
 ```
 
-Use test IDs from your collected matches and retain them for subsequent runs. Without explicit IDs, the script uses seed 42 and selects one match per outcome where possible while leaving a development match. It writes development comments to `football_train.csv` and held-out comments to `football_test.csv`, and reports match and sentiment distributions.
+Choose and record exactly three test IDs from your collected matches, one win, one draw, and one loss. Keep those IDs fixed across evaluations. Without explicit IDs, the script searches for a valid split with seed 42. After deduplication there must be at least two development matches and all three sentiment labels in each partition. The script writes `football_train.csv` and `football_test.csv` and reports match and sentiment counts.
 
 ### Preserve the academic split
 
@@ -72,6 +72,8 @@ This command saves and verifies the local `data/academic_split_manifest.csv` wit
 
 Football imports follow the frozen academic partition. The football preparation script removes comments whose normalized text occurs anywhere in the academic corpus, including academic validation and test. It also removes football texts with conflicting labels and retains a test copy when identical normalized text crosses the football split. Future football-assisted training rejects a football test file that still overlaps the academic corpus and excludes overlapping development rows.
 
+The frozen split removes exact normalized duplicates. FSMTSAD contains generated and augmented variants, and the prepared data lacks identifiers for groups of related variants. Similar comments may therefore appear in separate academic partitions and make scores optimistic. Interpret domain generalization using the held-out football matches once genuine data is available.
+
 ### Train and evaluate
 
 From the project root, with both prepared academic CSVs available, run:
@@ -80,7 +82,7 @@ From the project root, with both prepared academic CSVs available, run:
 python -m src.train
 ```
 
-The two training configurations share the frozen 70/15/15 academic split stratified by source and sentiment. Add `--include-football` to include eligible football development comments in both configurations. The model and reports are written to `models/` and `results/`.
+The two training configurations share the frozen 70/15/15 academic split stratified by source and sentiment. Add `--include-football` to include eligible football development comments in both configurations. This command replaces the deployed model and its baseline reports. Use the domain adaptation command below to evaluate a separately saved candidate.
 
 Load the saved pipeline from the project root with `joblib.load("models/best_model.joblib")` and pass raw text strings to `.predict()`.
 
@@ -102,7 +104,7 @@ python -m src.domain_adaptation
 
 Football development needs at least two matches, and both football partitions need all three sentiment classes. Leave-one-match-out validation ranks 11 configurations by pooled out-of-fold macro F1. Per-fold tables include class support, and macro metrics always use the three project labels.
 
-The command refits the validation winner and evaluates it on the independent football and frozen academic tests. The football test also scores four fixed academic-only and football-adapted pairs with identical feature and classifier settings. Reports appear under `results/domain_adaptation/` and in **Model Performance**. The candidate model is saved as `models/best_domain_model.joblib`; the app continues to predict with `models/best_model.joblib`.
+The command refits the validation winner and evaluates it on the independent football and frozen academic tests. The football test also scores four fixed academic-only and football-adapted pairs with identical feature and classifier settings. Reports appear under `results/domain_adaptation/` and in **Model Performance**. The candidate is saved as `models/best_domain_model.joblib`. Deployment uses `models/best_model.joblib` and requires an explicit promotion decision.
 
 ### Analyze prediction errors
 
@@ -132,7 +134,7 @@ From the project root, launch the app with the trained model and reports availab
 streamlit run app.py
 ```
 
-Batch uploads require a `text` column. Match uploads use the `data/raw_comments.csv` schema. Model Performance displays the academic evaluation.
+Batch uploads require a `text` column. Match uploads use the `data/raw_comments.csv` schema. Keep each `results/*_integrity.json` file with its reports and model files from the same run. The dashboard checks fingerprints before displaying reports and recognizes the preserved baseline, feature, and validation-error snapshots.
 
 ## Local setup
 
@@ -143,3 +145,5 @@ python3.11 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
+
+The saved pipelines were verified with Python 3.13.2 and the scikit-learn version in `requirements.txt`. Use that Python version to reproduce the verified artifact environment.

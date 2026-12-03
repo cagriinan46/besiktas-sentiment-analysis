@@ -37,6 +37,8 @@ def season_results(raw):
 
     matches = {}
     for row in reader:
+        if any(row[field] is None for field in SOURCE_FIELDS):
+            raise ValueError(f"Missing required field at CSV line {reader.line_num}.")
         if row["Div"] and row["Div"] != "T1":
             raise ValueError(f"Expected Süper Lig division T1 at CSV line {reader.line_num}.")
         if row["Div"] != "T1":

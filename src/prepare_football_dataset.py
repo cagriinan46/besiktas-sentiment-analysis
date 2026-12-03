@@ -5,7 +5,7 @@ import csv
 import random
 import sys
 from collections import Counter
-from itertools import combinations, product
+from itertools import product
 from pathlib import Path
 
 
@@ -20,24 +20,31 @@ from src.preprocess import preprocess_text
 
 
 OUTCOMES = ("win", "draw", "loss")
+MIN_DEVELOPMENT_MATCHES = 2
+
+
+def validate_test_match_outcomes(outcomes):
+    if Counter(outcomes) != Counter(OUTCOMES):
+        raise ValueError("Football test requires exactly three matches: one win, one draw, and one loss.")
 
 
 def test_match_choices(outcomes, requested):
     if requested is not None:
         test_ids = set(requested)
         missing = test_ids - outcomes.keys()
-        if not test_ids or len(test_ids) != len(requested) or missing:
+        if len(test_ids) != len(requested) or missing:
             raise ValueError(f"Use distinct test match IDs with usable labels. Unavailable IDs: {sorted(missing)}")
+        validate_test_match_outcomes(outcomes[match] for match in test_ids)
         yield test_ids
         return
     matches = sorted(outcomes)
     random.Random(42).shuffle(matches)
-    pools = [[match for match in matches if outcomes[match] == outcome]
-             for outcome in OUTCOMES if outcome in outcomes.values()]
-    for size in range(min(len(pools), len(matches) - 1), 0, -1):
-        for groups in combinations(pools, size):
-            for choice in product(*groups):
-                yield set(choice)
+    pools = [[match for match in matches if outcomes[match] == outcome] for outcome in OUTCOMES]
+    if not all(pools):
+        missing = [outcome for outcome, pool in zip(OUTCOMES, pools) if not pool]
+        raise ValueError(f"No usable test match for these required outcomes: {', '.join(missing)}.")
+    for choice in product(*pools):
+        yield set(choice)
 
 
 def partition_comments(comments, test_ids):
@@ -76,23 +83,30 @@ def split_comments(rows, test_match_ids=None, academic_texts=()):
         match_id = row["match_id"].strip()
         if outcomes.setdefault(match_id, row["match_result"]) != row["match_result"]:
             raise ValueError(f"Conflicting results for match {match_id}.")
-    if len(outcomes) < 2:
-        raise ValueError("At least two matches with usable labeled comments are required.")
+    if len(outcomes) < len(OUTCOMES) + MIN_DEVELOPMENT_MATCHES:
+        raise ValueError("At least five matches with usable labels are required for development and test.")
 
+    sentiments = set(SENTIMENTS.values())
     for test_ids in test_match_choices(outcomes, test_match_ids):
         development, test = partition_comments(comments, test_ids)
         lost = test_ids - {row["match_id"].strip() for row in test.values()}
-        if lost or not development:
-            if test_match_ids is not None:
-                reason = f"Test matches without unique texts: {sorted(lost)}." if lost else (
-                    "No unique development texts remain outside the selected test matches."
-                )
-                raise ValueError(reason)
-            continue
-        discarded["duplicates"] = len(comments) - len(development) - len(test)
-        print("Excluded comments: " + ", ".join(f"{count} {reason}" for reason, count in sorted(discarded.items())))
-        return list(development.values()), list(test.values())
-    raise ValueError("No match split leaves unique texts in both development and test.")
+        development_matches = {row["match_id"].strip() for row in development.values()}
+        if lost:
+            reason = f"Test matches without unique texts: {sorted(lost)}."
+        elif len(development_matches) < MIN_DEVELOPMENT_MATCHES:
+            reason = "Fewer than two development matches retain unique texts."
+        elif any({row["sentiment"] for row in partition.values()} != sentiments for partition in (development, test)):
+            reason = "Both football partitions need all three sentiments after deduplication."
+        else:
+            discarded["duplicates"] = len(comments) - len(development) - len(test)
+            print("Excluded comments: " + ", ".join(f"{count} {reason}" for reason, count in sorted(discarded.items())))
+            return list(development.values()), list(test.values())
+        if test_match_ids is not None:
+            raise ValueError(reason)
+    raise ValueError(
+        "No win/draw/loss test split retains unique texts for all test matches, at least two development "
+        "matches, and all three sentiments in both partitions."
+    )
 
 
 def football_records(rows):
@@ -112,7 +126,10 @@ def report_split(title, rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--test-matches", nargs="+", metavar="MATCH_ID", help="Exact match IDs to hold out.")
+    parser.add_argument(
+        "--test-matches", nargs=len(OUTCOMES), metavar="MATCH_ID",
+        help="Three exact match IDs covering one win, one draw, and one loss.",
+    )
     args = parser.parse_args()
     try:
         rows = read_comments(DATA_DIR / "labeled_comments.csv", LABELED_FIELDS)
