@@ -8,6 +8,16 @@ import joblib
 import pandas as pd
 import streamlit as st
 
+from src.dashboard_charts import (
+    MATRIX_PALETTE,
+    SENTIMENT_PALETTE,
+    algorithm_scores,
+    error_outcomes,
+    sentiment_donut,
+    sentiment_trend,
+    signed_features,
+    stacked_sentiment,
+)
 from src.explainability import MODEL_FILES, LinearExplainer
 from src.preprocess import preprocess_text
 
@@ -25,6 +35,9 @@ MATCH_COLUMNS = (
 )
 RESULTS = ("win", "draw", "loss")
 SENTIMENT_COLORS = {"positive": "green", "negative": "red", "neutral": "gray"}
+RESULT_COLORS = {"win": "green", "draw": "gray", "loss": "red"}
+RESULT_PALETTE = {"Win": SENTIMENT_PALETTE["positive"], "Draw": SENTIMENT_PALETTE["neutral"],
+                  "Loss": SENTIMENT_PALETTE["negative"]}
 METRICS = {
     "accuracy": "Accuracy",
     "macro_precision": "Macro precision",
@@ -57,13 +70,14 @@ def show_distribution(predictions):
     counts = predictions["sentiment"].value_counts().reindex(SENTIMENT_COLORS, fill_value=0)
     for column, (label, count) in zip(st.columns(3), counts.items()):
         color = SENTIMENT_COLORS[label]
-        column.metric(f":{color}[{label.title()}]", f"{count:,}")
-        column.caption(f"{count / len(predictions):.1%} of analyzed comments")
+        column.metric(f":{color}[{label.title()}]", f"{count:,}", border=True,
+                      delta=f"{count / len(predictions):.1%}", delta_color="off", delta_arrow="off")
+    return counts
 
 
 def single_comment(model):
     st.subheader("Single comment")
-    with st.form("single_comment"):
+    with st.form("single_comment", border=False):
         text = st.text_area("Turkish comment", placeholder="Enter one comment")
         submitted = st.form_submit_button("Analyze comment", type="primary")
     if submitted:
@@ -74,13 +88,15 @@ def single_comment(model):
         else:
             st.session_state["single_prediction"] = predictions["sentiment"].iloc[0]
     if label := st.session_state.get("single_prediction"):
-        st.markdown(f"Predicted sentiment · :{SENTIMENT_COLORS[label]}[**{label.title()}**]")
+        with st.container(border=True):
+            st.caption("Predicted sentiment")
+            st.subheader(f":{SENTIMENT_COLORS[label]}[{label.title()}]")
 
 
 def batch_comments(model):
     st.subheader("Batch analysis")
     method = st.radio("Input method", ("Paste comments", "Upload CSV"), horizontal=True)
-    with st.form("batch_comments"):
+    with st.form("batch_comments", border=False):
         if method == "Paste comments":
             text = st.text_area("Comments", placeholder="Paste one comment per line")
         else:
@@ -108,11 +124,23 @@ def batch_comments(model):
 
     saved = st.session_state.get("batch_predictions")
     if saved and saved[0] == method:
-        _, predictions, skipped = saved
-        show_distribution(predictions)
+        return saved[1:]
+    return None
+
+
+def show_batch_results(predictions, skipped):
+    st.subheader("Batch results")
+    chart, table = st.columns((1, 2), gap="medium")
+    with chart:
+        counts = show_distribution(predictions)
+        st.altair_chart(sentiment_donut(counts), width="stretch")
+    with table:
         if skipped:
             st.caption(f"Skipped {skipped:,} rows with no usable text after preprocessing.")
-        st.dataframe(predictions, hide_index=True)
+        st.dataframe(style_sentiments(predictions, "sentiment"), hide_index=True, column_config={
+            "text": st.column_config.TextColumn("Comment", width="large"),
+            "sentiment": st.column_config.TextColumn("Prediction", width="small"),
+        })
         st.download_button(
             "Download predictions CSV",
             predictions.to_csv(index=False).encode("utf-8-sig"),
@@ -120,6 +148,13 @@ def batch_comments(model):
             mime="text/csv",
             on_click="ignore",
         )
+
+
+def style_sentiments(table, *columns):
+    return table.style.map(
+        lambda label: f"color: {SENTIMENT_PALETTE[label]}" if label in SENTIMENT_PALETTE else "",
+        subset=list(columns),
+    )
 
 
 def read_matches():
@@ -143,11 +178,11 @@ def show_season(matches):
         ("Completed matches", len(matches)), ("Wins", outcomes.get("win", 0)),
         ("Draws", outcomes.get("draw", 0)), ("Losses", outcomes.get("loss", 0)),
     )):
-        column.metric(label, f"{value:,}")
+        column.metric(label, f"{value:,}", border=True)
     scored, conceded, win_rate = st.columns(3)
-    scored.metric("Goals scored", f"{matches['goals_for'].sum():,}")
-    conceded.metric("Goals conceded", f"{matches['goals_against'].sum():,}")
-    win_rate.metric("Win rate", f"{outcomes.get('win', 0) / len(matches):.1%}")
+    scored.metric("Goals scored", f"{matches['goals_for'].sum():,}", border=True)
+    conceded.metric("Goals conceded", f"{matches['goals_against'].sum():,}", border=True)
+    win_rate.metric("Win rate", f"{outcomes.get('win', 0) / len(matches):.1%}", border=True)
 
 
 def filter_matches(matches, labels):
@@ -197,6 +232,8 @@ def show_outcomes(matches, counts, shares):
         "Equal-weighted per match", "Pooled comments",
     ), (average, sentiment_shares(pooled))):
         column.markdown(f"**{title}**")
+        if values.notna().any().any():
+            column.altair_chart(stacked_sentiment(values.rename(index=str.title), "Result"), width="stretch")
         table = values.rename(index=str.title, columns=str.title).rename_axis("Result")
         column.dataframe(table, column_config={
             label: st.column_config.NumberColumn(format="percent") for label in table
@@ -225,7 +262,11 @@ def show_comment_explorer(predictions, matches, labels):
     table = filtered[["text", "sentiment", "match_id", "source", "comment_id"]].join(
         matches[["match_date", "opponent", "venue", "score", "match_result"]], on="match_id"
     )
-    st.dataframe(table, hide_index=True, column_config={"match_date": st.column_config.DateColumn("Date")})
+    st.dataframe(style_sentiments(table, "sentiment"), hide_index=True, column_config={
+        "text": st.column_config.TextColumn("Comment", width="large"),
+        "sentiment": st.column_config.TextColumn("Prediction", width="small"),
+        "match_date": st.column_config.DateColumn("Date"),
+    })
     st.download_button(
         "Download filtered predictions CSV",
         table.to_csv(index=False).encode("utf-8-sig"),
@@ -287,7 +328,7 @@ def match_dashboard(model, model_message):
     analyzed = counts.sum(axis=1)
 
     st.subheader("Match results and comment coverage")
-    coverage = selected[["match_date", "opponent", "venue", "score", "match_result"]].assign(
+    coverage = selected[["match_date", "opponent", "score", "match_result", "venue"]].assign(
         comments=received if comments_available else pd.NA,
         analyzed_comments=analyzed,
         sentiment_data="Available",
@@ -299,14 +340,24 @@ def match_dashboard(model, model_message):
         "match_result": "Result", "comments": "Comments", "analyzed_comments": "Analyzed",
         "sentiment_data": "Sentiment data",
     }
-    st.caption(f"Showing {len(selected):,} of {len(matches):,} completed matches.")
+    st.caption(
+        f"Showing {len(selected):,} of {len(matches):,} completed matches. "
+        f"Sentiment coverage · {analyzed.gt(0).sum():,} of {len(selected):,} selected matches."
+    )
+    match_table = coverage.assign(
+        match_result=coverage["match_result"].str.title(), venue=coverage["venue"].str.title(),
+    ).rename(columns=headings)
     st.dataframe(
-        coverage.rename(columns=headings), hide_index=True,
-        column_config={"Date": st.column_config.DateColumn(format="YYYY-MM-DD")},
+        match_table.style.map(lambda result: f"color: {RESULT_PALETTE[result]}", subset=["Result"]),
+        hide_index=True,
+        column_config={
+            "Date": st.column_config.DateColumn(format="DD MMM YYYY"),
+            "Score": st.column_config.TextColumn(width="small", alignment="center"),
+        },
     )
 
     st.subheader("Match sentiment")
-    st.metric("Analyzed comments", f"{len(predictions):,}")
+    st.caption(f"Analyzed comments · {len(predictions):,} | Matches covered · {analyzed.gt(0).sum():,}")
     if predictions.empty:
         if not comments_available:
             st.info("Sentiment data is unavailable because the comments CSV could not be read.")
@@ -318,31 +369,29 @@ def match_dashboard(model, model_message):
             st.info("The selected comments contain no usable text.")
     else:
         show_distribution(predictions)
-        observed = shares.loc[analyzed.gt(0)].mul(100).rename(columns=str.title)
+        observed = shares.loc[analyzed.gt(0)].copy()
         observed["Date"] = selected["match_date"]
         observed = observed.sort_values("Date")
         observed["Match"] = labels
-        sentiment_labels = [label.title() for label in SENTIMENT_COLORS]
-        colors = list(SENTIMENT_COLORS.values())
         st.markdown("**Sentiment distribution by match**")
-        st.bar_chart(
-            observed, x="Match", y=sentiment_labels, color=colors, stack=True,
-            sort=False, y_label="Share of analyzed comments (%)",
+        st.altair_chart(
+            stacked_sentiment(observed.set_index("Match")[list(SENTIMENT_COLORS)], "Match"), width="stretch",
         )
         st.markdown("**Sentiment trend by match date**")
         if observed["Date"].nunique() > 1:
-            st.line_chart(
-                observed, x="Date", y=sentiment_labels, color=colors,
-                x_label="Match date", y_label="Share of analyzed comments (%)",
-            )
+            st.altair_chart(sentiment_trend(observed), width="stretch")
         else:
             st.caption("The trend needs analyzed comments from at least two match dates.")
 
     st.subheader("Match details")
     match_id = st.selectbox("Select a match", selected.index, format_func=labels.get)
     match = selected.loc[match_id]
-    st.markdown(f"**{match['opponent']} · {match['score']}**")
-    st.caption(f"{match['venue'].title()} · {match['match_result'].title()} · Beşiktaş score first")
+    with st.container(border=True):
+        score, result = st.columns((3, 1), vertical_alignment="center")
+        score.subheader(f"Beşiktaş {match['score']} {match['opponent']}")
+        score.caption(f"{match['match_date']:%d %b %Y} · {match['venue'].title()} · Beşiktaş score first")
+        outcome = match["match_result"]
+        result.markdown(f":{RESULT_COLORS[outcome]}[**{outcome.title()}**]")
     match_predictions = predictions[predictions["match_id"].eq(match_id)]
     if match_predictions.empty:
         st.info(f"Sentiment data unavailable · {coverage.loc[match_id, 'sentiment_data']}")
@@ -401,22 +450,22 @@ def show_experiment_overview(summary, baseline, winner, deployed_model):
         for column, label, size in zip(
             st.columns(4), ("Academic dataset", "Training", "Validation", "Test"), (sum(sizes), *sizes)
         ):
-            column.metric(label, f"{size:,}")
+            column.metric(label, f"{size:,}", border=True)
 
     baseline_column, feature_column, difference_column = st.columns((2, 2, 1))
     if baseline is not None:
-        baseline_column.metric("Baseline validation macro F1", f"{baseline['validation_macro_f1']:.2%}")
+        baseline_column.metric("Baseline validation macro F1", f"{baseline['validation_macro_f1']:.2%}", border=True)
         baseline_column.caption(f"{baseline['model']} · {baseline['configuration']}")
     else:
         baseline_column.caption("Baseline validation score unavailable.")
     if winner is not None:
-        feature_column.metric("Feature winner validation macro F1", f"{winner['macro_f1']:.2%}")
+        feature_column.metric("Feature winner validation macro F1", f"{winner['macro_f1']:.2%}", border=True)
         feature_column.caption(f"{winner['model']} · {winner['feature']}")
     else:
         feature_column.caption("Feature experiment scores unavailable.")
     if baseline is not None and winner is not None:
         improvement = (winner["macro_f1"] - baseline["validation_macro_f1"]) * 100
-        difference_column.metric("Macro F1 improvement", f"{improvement:+.2f} pp")
+        difference_column.metric("Macro F1 improvement", f"{improvement:+.2f} pp", border=True)
     st.caption(
         "Augmented FSMTSAD can contain near-duplicate texts across splits even after exact normalized "
         "duplicates are removed. This potential leakage may inflate academic scores. "
@@ -431,6 +480,8 @@ def show_algorithm_comparison(algorithms):
     else:
         labels = {"configuration": "Training configuration", "model": "Classifier", "samples": "Comments"}
         overall = algorithms.loc[algorithms["source"].eq("overall")].drop(columns="source")
+        if not overall.empty:
+            st.altair_chart(algorithm_scores(overall), width="stretch")
         show_score_table(overall, METRICS, **labels)
         with st.expander("Per-source algorithm validation scores"):
             sources = algorithms.loc[algorithms["source"].ne("overall")]
@@ -461,8 +512,8 @@ def show_feature_comparison(features, winner):
 
     matrix = filtered.pivot(index="feature", columns="model", values=metric)
     matrix = matrix.reindex(filtered["feature"].unique()).rename_axis(index="Feature", columns=None)
-    st.dataframe(matrix.style.format("{:.2%}", na_rep="—").background_gradient(cmap="Blues", axis=None))
-    st.caption("Darker cells indicate higher scores in this view. Ranks use validation macro F1.")
+    st.dataframe(matrix.style.format("{:.2%}", na_rep="—").background_gradient(cmap=MATRIX_PALETTE, axis=None))
+    st.caption("Lighter cells indicate higher scores for the selected metric. Ranks use validation macro F1.")
 
     ranked = filtered[["rank", "feature", "model", "macro_f1", "feature_count", "training_seconds",
                        "convergence_warning"]].copy()
@@ -514,7 +565,7 @@ def show_academic_test(summary):
         st.markdown(f"**Baseline test model · {model}**")
         st.caption(f"{configuration} training · {samples:,} academic test comments")
         for column, label, score in zip(st.columns(4), METRICS.values(), scores):
-            column.metric(label, f"{score:.2%}")
+            column.metric(label, f"{score:.2%}", border=True)
 
     report, confusion = st.columns(2)
     with report:
@@ -567,7 +618,7 @@ def show_domain_test_details(tests):
                     index="true_sentiment", columns="predicted_sentiment", values="count"
                 )
                 st.caption("Confusion matrix · rows are true labels, columns are predictions.")
-                st.dataframe(matrix.rename_axis("True label").style.background_gradient(cmap="Blues", axis=None))
+                st.dataframe(matrix.rename_axis("True label").style.background_gradient(cmap=MATRIX_PALETTE, axis=None))
 
 
 def show_domain_evaluation():
@@ -600,7 +651,7 @@ def show_domain_evaluation():
         "support_negative": "Negative support", "support_neutral": "Neutral support", "support_positive": "Positive support",
     }
 
-    st.markdown("**Football development validation**")
+    st.markdown("### Football development validation")
     development = summary["football_development"]
     st.caption(f"{development['samples']:,} comments across {development['matches']} matches. One match held out per fold.")
     if validation is not None:
@@ -609,7 +660,7 @@ def show_domain_evaluation():
         with st.expander("Per-match validation scores and class support"):
             show_score_table(folds, METRICS, held_out_match="Held-out match ID", **labels)
 
-    st.markdown("**Independent test results**")
+    st.markdown("### Independent test results")
     held_out = summary["football_test"]
     st.caption(f"Football test · {held_out['samples']:,} comments across {held_out['matches']} matches. "
                "The frozen academic test is reported for the selected configuration.")
@@ -649,8 +700,9 @@ def model_performance(deployed_model):
     show_algorithm_comparison(algorithms)
     show_feature_comparison(features, winner)
     show_source_comparison(algorithms, baseline, winner)
+    st.divider()
     show_academic_test(summary)
-
+    st.divider()
     show_domain_evaluation()
 
 
@@ -661,7 +713,8 @@ def show_error_summary(summary):
     ]).rename(columns={"artifact": "Saved pipeline"})
     show_score_table(model_scores, METRICS)
     for column, (outcome, count) in zip(st.columns(4), summary["outcomes"].items()):
-        column.metric(outcome, f"{count:,}")
+        column.metric(outcome, f"{count:,}", border=True)
+    st.altair_chart(error_outcomes(summary["outcomes"]), width="stretch")
 
 
 def show_error_confusions():
@@ -675,7 +728,7 @@ def show_error_confusions():
             matrix = part.pivot(index="true_sentiment", columns="predicted_sentiment", values="count")
             matrix = matrix.rename(index=str.title, columns=str.title).rename_axis("True label")
             column.markdown(f"**{name.title()}**")
-            column.dataframe(matrix.style.background_gradient(cmap="Blues", axis=None,
+            column.dataframe(matrix.style.background_gradient(cmap=MATRIX_PALETTE, axis=None,
                                                              vmin=0, vmax=matrices["count"].max()))
         st.caption("Rows are true labels. Columns are model predictions.")
 
@@ -739,7 +792,8 @@ def show_prediction_explorer():
         "token_count": "Tokens", "comparison_outcome": "Outcome", "negation_heuristic": "Negation marker",
         "token_length_group": "Token length group",
     }
-    st.dataframe(filtered, hide_index=True, column_config=labels)
+    sentiment_columns = ("true_sentiment", "baseline_prediction", "hybrid_prediction")
+    st.dataframe(style_sentiments(filtered, *sentiment_columns), hide_index=True, column_config=labels)
     st.download_button(
         "Download filtered error report CSV", filtered.to_csv(index=False).encode("utf-8-sig"),
         file_name="validation_predictions.csv", mime="text/csv", on_click="ignore",
@@ -750,7 +804,8 @@ def show_prediction_explorer():
             if selected.empty:
                 st.caption("No examples match these filters.")
             else:
-                st.dataframe(selected[list(columns[:5])], hide_index=True, column_config=labels)
+                st.dataframe(style_sentiments(selected[list(columns[:5])], *sentiment_columns),
+                             hide_index=True, column_config=labels)
 
 
 def error_analysis():
@@ -805,15 +860,20 @@ def feature_display(table):
 def show_feature_weights(explainer, sentiment, feature_type, top_n):
     positive, negative = explainer.strongest_coefficients(sentiment, feature_type, top_n)
     st.caption("Class weights describe associations in the fitted model. ␠ marks a space in a character feature.")
-    for column, title, weights in zip(st.columns(2), (
-        "Strongest positive weights", "Strongest negative weights",
-    ), (positive, negative)):
-        column.markdown(f"**{title}**")
-        column.dataframe(
-            feature_display(weights)[["feature", "feature_type", "coefficient"]], hide_index=True,
-            column_config={"feature": "Feature", "feature_type": "Type",
-                           "coefficient": st.column_config.NumberColumn("Coefficient", format="%.5f")},
-        )
+    chart = signed_features(feature_display(pd.concat([positive, negative])), "coefficient",
+                            f"Coefficient for {sentiment.title()}", ("Positive weight", "Negative weight"))
+    if chart is not None:
+        st.altair_chart(chart, width="stretch")
+    with st.expander("Coefficient values"):
+        for column, title, weights in zip(st.columns(2), (
+            "Strongest positive weights", "Strongest negative weights",
+        ), (positive, negative)):
+            column.markdown(f"**{title}**")
+            column.dataframe(
+                feature_display(weights)[["feature", "feature_type", "coefficient"]], hide_index=True,
+                column_config={"feature": "Feature", "feature_type": "Type",
+                               "coefficient": st.column_config.NumberColumn("Coefficient", format="%.5f")},
+            )
 
 
 def select_explanation_text():
@@ -849,15 +909,16 @@ def show_local_explanation(result, feature_type):
         f"**Prediction · :{SENTIMENT_COLORS[prediction]}[{prediction.title()}]** "
         f"· Runner-up · {result.runner_up.title()}"
     )
-    st.caption("Raw LinearSVC decision scores are uncalibrated. The margin is the predicted score minus the runner-up score.")
+    st.caption("Raw LinearSVC decision scores are uncalibrated classifier values. "
+               "The margin measures how far the predicted class scores above the runner-up.")
     scores = result.scores.rename_axis("Sentiment").reset_index()
     st.dataframe(scores, hide_index=True, column_config={
         "decision_score": st.column_config.NumberColumn("Raw decision score", format="%.8f"),
     })
     features, intercept, margin = st.columns(3)
-    features.metric("All feature contributions", f"{result.feature_sum:.8f}")
-    intercept.metric("Intercept difference", f"{result.intercept_difference:.8f}")
-    margin.metric("Decision margin", f"{result.decision_margin:.8f}")
+    features.metric("All feature contributions", f"{result.feature_sum:.8f}", border=True)
+    intercept.metric("Intercept difference", f"{result.intercept_difference:.8f}", border=True)
+    margin.metric("Decision margin", f"{result.decision_margin:.8f}", border=True)
     error = abs(result.reconstructed_margin - result.decision_margin)
     st.caption(
         f"Reconstructed margin {result.reconstructed_margin:.8f} · absolute error {error:.2e}. "
@@ -871,15 +932,10 @@ def show_local_explanation(result, feature_type):
         rows.loc[rows["contribution"].gt(0)].nlargest(8, "contribution"),
         rows.loc[rows["contribution"].lt(0)].nsmallest(8, "contribution"),
     ])
-    if not strongest.empty:
-        chart = feature_display(strongest)
-        chart["Feature"] = chart["feature_type"] + " · " + chart["feature"]
-        chart["Supports margin"] = chart["contribution"].clip(lower=0)
-        chart["Opposes margin"] = chart["contribution"].clip(upper=0)
-        st.bar_chart(
-            chart, x="Feature", y=["Supports margin", "Opposes margin"], horizontal=True,
-            stack=True, sort=False, color=["#155E75", "#9A3412"], y_label="Contribution to decision margin",
-        )
+    chart = signed_features(feature_display(strongest), "contribution", "Contribution to decision margin",
+                            ("Supports prediction", "Supports runner-up"))
+    if chart is not None:
+        st.altair_chart(chart, width="stretch")
     else:
         st.caption("No nonzero contributions in this feature view.")
     if not rows.empty:
@@ -951,7 +1007,6 @@ def model_explainability():
 
 def main():
     st.set_page_config(page_title="Beşiktaş Sentiment Analysis", layout="wide")
-    st.title("Beşiktaş Sentiment Analysis")
     model_message = "The sentiment model is unavailable. Run `python -m src.train` to create it."
     try:
         model = load_model(MODEL_PATH)
@@ -961,25 +1016,44 @@ def main():
         model = None
         model_message = "The saved model could not be loaded. Check the local environment and model file."
 
+    title, status = st.columns((3, 1), gap="large", vertical_alignment="center")
+    title.title("Beşiktaş Sentiment Analysis")
+    title.caption("Turkish football comments, match trends, and model evaluation")
+    with status.container(border=True):
+        if model is None:
+            st.caption("Prediction model")
+            st.markdown("**Unavailable**")
+        else:
+            st.caption("Prediction model")
+            st.markdown(f"**{type(model.named_steps['classifier']).__name__}**")
+            st.caption(MODEL_PATH.name)
+
     analysis, matches, performance, errors, explainability = st.tabs(
         ("Sentiment Analysis", "Match Dashboard", "Model Performance", "Error Analysis", "Model Explainability")
     )
     with analysis:
+        st.caption("Predict sentiment for a Turkish comment or analyze a batch of comments.")
         if model is None:
             st.warning(model_message)
         else:
-            single, batch = st.columns((1, 2), gap="large")
-            with single:
+            single, batch = st.columns(2, gap="medium")
+            with single.container(border=True):
                 single_comment(model)
-            with batch:
-                batch_comments(model)
+            with batch.container(border=True):
+                predictions = batch_comments(model)
+            if predictions is not None:
+                show_batch_results(*predictions)
     with matches:
+        st.caption("Review completed matches and explore sentiment where comments are available.")
         match_dashboard(model, model_message)
     with performance:
+        st.caption("Review validation experiments, the deployed pipeline, and held-out evaluations.")
         model_performance(model)
     with errors:
+        st.caption("Compare baseline and hybrid predictions on the same validation comments.")
         error_analysis()
     with explainability:
+        st.caption("Inspect fitted feature weights and see which features moved a comment’s decision margin.")
         model_explainability()
 
 
