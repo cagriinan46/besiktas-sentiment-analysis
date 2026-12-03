@@ -100,16 +100,28 @@ def load_splits(include_football):
     return (*split_academic(academic), football)
 
 
+def make_word_tfidf(ngram_range=(1, 2)):
+    return TfidfVectorizer(
+        preprocessor=preprocess_text,
+        tokenizer=tokenize,
+        lowercase=False,
+        token_pattern=None,
+        ngram_range=ngram_range,
+        sublinear_tf=True,
+    )
+
+
+def make_classifiers():
+    return [
+        MultinomialNB(),
+        LogisticRegression(max_iter=1000, random_state=RANDOM_STATE),
+        LinearSVC(random_state=RANDOM_STATE),
+    ]
+
+
 def make_pipeline(classifier):
     return Pipeline([
-        ("tfidf", TfidfVectorizer(
-            preprocessor=preprocess_text,
-            tokenizer=tokenize,
-            lowercase=False,
-            token_pattern=None,
-            ngram_range=(1, 2),
-            sublinear_tf=True,
-        )),
+        ("tfidf", make_word_tfidf()),
         ("classifier", classifier),
     ])
 
@@ -141,12 +153,7 @@ def compare_models(train, validation, football):
         if not football.empty:
             config += " + Football"
             samples = pd.concat([samples, football])
-        classifiers = [
-            MultinomialNB(),
-            LogisticRegression(max_iter=1000, random_state=RANDOM_STATE),
-            LinearSVC(random_state=RANDOM_STATE),
-        ]
-        for classifier in classifiers:
+        for classifier in make_classifiers():
             pipeline = make_pipeline(classifier)
             pipeline.fit(samples["text"], samples["sentiment"])
             predicted = pipeline.predict(validation["text"])

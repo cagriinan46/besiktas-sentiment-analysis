@@ -52,6 +52,14 @@ The two training configurations share a 70/15/15 academic split stratified by so
 
 Load the saved pipeline from the project root with `joblib.load("models/best_model.joblib")` and pass raw text strings to `.predict()`.
 
+### Compare text features
+
+```sh
+python -m src.compare_features
+```
+
+The experiment compares five sparse feature sets and three classifiers on the shared academic validation split. The CSV reports overall scores, per-source macro F1, feature counts, training times, and convergence warnings. Each reported training time combines the feature fit shared by that configuration's classifiers and the individual classifier fit. The comparison files and `models/best_feature_model.joblib` are saved locally.
+
 ### Run the dashboard
 
 From the project root, launch the app with the trained model and reports available locally.
