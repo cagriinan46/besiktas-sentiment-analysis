@@ -352,9 +352,9 @@ def match_dashboard(model, model_message):
     show_comment_explorer(predictions, selected, labels)
 
 
-def read_result_table(filename, columns):
+def read_result_table(filename, columns, **options):
     try:
-        table = pd.read_csv(RESULTS_DIR / filename)
+        table = pd.read_csv(RESULTS_DIR / filename, **options)
     except (OSError, ValueError):
         return None
     return table if not table.empty and set(columns).issubset(table.columns) else None
@@ -376,9 +376,9 @@ def show_result_image(filename, caption):
         st.caption(f"{filename} is unavailable.")
 
 
-def read_test_summary():
+def read_result_summary(filename):
     try:
-        summary = json.loads((RESULTS_DIR / "test_metrics.json").read_text(encoding="utf-8"))
+        summary = json.loads((RESULTS_DIR / filename).read_text(encoding="utf-8"))
         return summary if isinstance(summary, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -530,7 +530,7 @@ def show_academic_test(summary):
 
 
 def model_performance(deployed_model):
-    summary = read_test_summary()
+    summary = read_result_summary("test_metrics.json")
     algorithms = read_result_table("metrics.csv", ("configuration", "model", "source", "samples", *METRICS))
     features = read_result_table("feature_comparison.csv", (
         "rank", "feature", "model", "feature_count", "training_seconds", "convergence_warning",
@@ -556,6 +556,142 @@ def model_performance(deployed_model):
     st.info("Football-specific evaluation metrics are unavailable. Match Dashboard shows predicted sentiments.")
 
 
+def show_error_summary(summary):
+    st.caption(f"{summary['samples']:,} labeled comments · both models evaluated on the same rows")
+    model_scores = pd.DataFrame([
+        {"Model": name.title(), **values} for name, values in summary["models"].items()
+    ]).rename(columns={"artifact": "Saved pipeline"})
+    show_score_table(model_scores, METRICS)
+    for column, (outcome, count) in zip(st.columns(4), summary["outcomes"].items()):
+        column.metric(outcome, f"{count:,}")
+
+
+def show_error_confusions():
+    st.subheader("Confusion matrices")
+    fields = ("model", "true_sentiment", "predicted_sentiment", "count")
+    matrices = read_result_table("error_analysis/confusion_matrices.csv", fields)
+    if matrices is None:
+        st.caption("Saved confusion matrices are unavailable.")
+    else:
+        for column, (name, part) in zip(st.columns(2), matrices.groupby("model", sort=False)):
+            matrix = part.pivot(index="true_sentiment", columns="predicted_sentiment", values="count")
+            matrix = matrix.rename(index=str.title, columns=str.title).rename_axis("True label")
+            column.markdown(f"**{name.title()}**")
+            column.dataframe(matrix.style.background_gradient(cmap="Blues", axis=None,
+                                                             vmin=0, vmax=matrices["count"].max()))
+        st.caption("Rows are true labels. Columns are model predictions.")
+
+    pairs = read_result_table("error_analysis/confusion_pairs.csv", fields)
+    if pairs is not None:
+        st.markdown("**Most frequent incorrect label pairs**")
+        top = pairs.sort_values("count", ascending=False, kind="stable").groupby("model").head(3)
+        st.dataframe(top.assign(model=top["model"].str.title()), hide_index=True, column_config={
+            "model": "Model", "true_sentiment": "True label", "predicted_sentiment": "Predicted label",
+            "count": "Errors",
+        })
+
+
+def show_error_breakdown(filename, group, label):
+    rates = {"baseline_error_rate": "Baseline error rate", "hybrid_error_rate": "Hybrid error rate"}
+    table = read_result_table(f"error_analysis/{filename}", (group, "samples", *rates))
+    if table is None:
+        st.caption(f"{label} results are unavailable.")
+        return
+    if group == "negation_heuristic":
+        table[group] = table[group].map({True: "Listed marker detected", False: "No listed marker detected"})
+    show_score_table(
+        table, rates, **{group: label}, samples="Comments",
+        baseline_errors="Baseline errors", hybrid_errors="Hybrid errors",
+    )
+
+
+def show_prediction_explorer():
+    st.subheader("Prediction and error explorer")
+    columns = (
+        "text", "source", "true_sentiment", "baseline_prediction", "hybrid_prediction",
+        "baseline_correct", "hybrid_correct", "token_count", "comparison_outcome", "negation_heuristic",
+    )
+    predictions = read_result_table("error_analysis/predictions.csv", columns, keep_default_na=False)
+    if predictions is None:
+        st.caption("Saved predictions are unavailable.")
+        return
+
+    filtered = predictions
+    source, sentiment, comparison, search = st.columns((1, 1, 2, 2))
+    for picker, field, label in (
+        (source, "source", "Validation source"),
+        (sentiment, "true_sentiment", "True sentiment"),
+        (comparison, "comparison_outcome", "Comparison outcome"),
+    ):
+        selected = picker.multiselect(label, sorted(predictions[field].unique()), key=f"error_filter_{field}")
+        if selected:
+            filtered = filtered[filtered[field].isin(selected)]
+    query = search.text_input("Search validation text").strip()
+    if query:
+        filtered = filtered[filtered["text"].str.contains(query, case=False, regex=False)]
+    if filtered.empty:
+        st.info("No saved predictions match these filters.")
+        return
+
+    st.caption(f"{len(filtered):,} matching predictions")
+    labels = {
+        "text": st.column_config.TextColumn("Text", width="large"),
+        "source": "Source", "true_sentiment": "True sentiment", "baseline_prediction": "Baseline",
+        "hybrid_prediction": "Hybrid", "baseline_correct": "Baseline correct", "hybrid_correct": "Hybrid correct",
+        "token_count": "Tokens", "comparison_outcome": "Outcome", "negation_heuristic": "Negation marker",
+        "token_length_group": "Token length group",
+    }
+    st.dataframe(filtered, hide_index=True, column_config=labels)
+    st.download_button(
+        "Download filtered error report CSV", filtered.to_csv(index=False).encode("utf-8-sig"),
+        file_name="validation_predictions.csv", mime="text/csv", on_click="ignore",
+    )
+    for outcome in ("Hybrid improved", "Hybrid regressed"):
+        with st.expander(f"{outcome} examples"):
+            selected = filtered.loc[filtered["comparison_outcome"].eq(outcome)].head(5)
+            if selected.empty:
+                st.caption("No examples match these filters.")
+            else:
+                st.dataframe(selected[list(columns[:5])], hide_index=True, column_config=labels)
+
+
+def error_analysis():
+    st.subheader("Academic validation error analysis")
+    summary = read_result_summary("error_analysis/summary.json")
+    if not summary:
+        st.info("Saved validation error reports are unavailable. Run `python -m src.error_analysis`.")
+    else:
+        show_error_summary(summary)
+        show_error_confusions()
+        st.subheader("Error rates by source and text length")
+        source, length = st.columns(2)
+        with source:
+            show_error_breakdown("by_source.csv", "source", "Validation source")
+        with length:
+            show_error_breakdown("by_length.csv", "token_length_group", "Tokens")
+
+        st.subheader("Turkish negation · heuristic subset")
+        st.caption(
+            "This grouping uses exact matches for listed Turkish tokens. "
+            "Linguistic interpretation of individual errors requires manual review."
+        )
+        with st.expander("Negation markers used"):
+            st.write(", ".join(summary.get("negation_markers", ())))
+        show_error_breakdown("by_negation.csv", "negation_heuristic", "Heuristic group")
+        show_prediction_explorer()
+
+    st.subheader("Linguistic challenge · manually labeled")
+    challenge = read_result_summary("error_analysis/challenge/summary.json")
+    if challenge:
+        show_error_summary(challenge)
+        show_error_breakdown("challenge/by_category.csv", "category", "Challenge category")
+    else:
+        st.info(
+            "No linguistic challenge results are available. To evaluate a labeled CSV locally, "
+            "pass `--challenge /path/to/challenge.csv` to `python -m src.error_analysis`."
+        )
+
+
 def main():
     st.set_page_config(page_title="Beşiktaş Sentiment Analysis", layout="wide")
     st.title("Beşiktaş Sentiment Analysis")
@@ -568,8 +704,8 @@ def main():
         model = None
         model_message = "The saved model could not be loaded. Check the local environment and model file."
 
-    analysis, matches, performance = st.tabs(
-        ("Sentiment Analysis", "Match Dashboard", "Model Performance")
+    analysis, matches, performance, errors = st.tabs(
+        ("Sentiment Analysis", "Match Dashboard", "Model Performance", "Error Analysis")
     )
     with analysis:
         if model is None:
@@ -584,6 +720,8 @@ def main():
         match_dashboard(model, model_message)
     with performance:
         model_performance(model)
+    with errors:
+        error_analysis()
 
 
 if __name__ == "__main__":

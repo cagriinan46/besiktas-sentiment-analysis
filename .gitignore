@@ -18,6 +18,7 @@ env/
 /data/matches.csv
 /data/T1_2627.csv
 /data/labeled_comments.csv
+/data/linguistic_challenge.csv
 /data/football_train.csv
 /data/football_test.csv
 /data/.label_comments.lock

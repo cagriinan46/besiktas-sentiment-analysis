@@ -71,6 +71,16 @@ python -m src.compare_features
 
 The experiment compares five sparse feature sets and three classifiers on the shared academic validation split. The CSV reports overall scores, per-source macro F1, feature counts, training times, and convergence warnings. Each reported training time combines the feature fit shared by that configuration's classifiers and the individual classifier fit. The comparison files and `models/best_feature_model.joblib` are saved locally.
 
+### Analyze prediction errors
+
+```sh
+python -m src.error_analysis
+```
+
+The command uses both saved pipelines on the shared academic validation split. It writes local reports to `results/error_analysis/` for the Error Analysis tab. The negation breakdown groups texts by a fixed list of Turkish tokens and supports manual inspection of the predictions.
+
+To evaluate a manually labeled UTF-8 CSV, pass `--challenge /path/to/linguistic_challenge.csv`. Its columns are `text`, `sentiment` (`positive`, `negative`, or `neutral`), and `category`. Categories can include negation, sarcasm, football terminology, mixed sentiment, and spelling variations. Reports for this optional input go to `results/error_analysis/challenge/`.
+
 ### Run the dashboard
 
 From the project root, launch the app with the trained model and reports available locally.
