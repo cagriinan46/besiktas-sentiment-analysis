@@ -29,6 +29,17 @@ Each run overwrites the outputs in `data/` with the columns `text,sentiment,sour
 - `sentiment_conflicts.csv` records rows excluded from the prepared three-class datasets because the same text has multiple sentiment labels.
 - `training_dataset.csv` merges the prepared datasets and includes football training records when local football splits exist. Same-label overlaps keep the football row first, then the FSMTSAD row.
 
+### Prepare matches and import comments
+
+Download the latest 2026/27 Süper Lig results and create `data/matches.csv` locally. The script lists the latest completed matches by result and prints IDs for importing comments. If you have a saved copy of the season CSV, use `python -m src.prepare_matches --input data/T1_2627.csv`. Scores and results use Beşiktaş's perspective. [Football-Data.co.uk](https://football-data.co.uk/turkeym.php)
+
+```sh
+python -m src.prepare_matches
+python -m src.import_match_comments --match-id MATCH_ID --source local /path/to/comments.txt
+```
+
+Use a match ID from the generated CSV and save one comment per line in each UTF-8 text file. The importer fills in match metadata, skips repeated text for that match, and writes unlabeled rows to `data/raw_comments.csv`.
+
 ### Label and split football comments
 
 ```sh
