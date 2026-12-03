@@ -31,6 +31,13 @@ def make_char_tfidf():
     )
 
 
+def make_hybrid_tfidf():
+    return FeatureUnion([
+        ("word", make_word_tfidf()),
+        ("char", make_char_tfidf()),
+    ])
+
+
 def feature_extractors():
     return {
         "Bag of Words (1,2)": CountVectorizer(
@@ -43,10 +50,7 @@ def feature_extractors():
         "Word TF-IDF (1,1)": make_word_tfidf((1, 1)),
         "Word TF-IDF (1,2)": make_word_tfidf(),
         "Character TF-IDF (3,5)": make_char_tfidf(),
-        "Hybrid TF-IDF": FeatureUnion([
-            ("word", make_word_tfidf()),
-            ("char", make_char_tfidf()),
-        ]),
+        "Hybrid TF-IDF": make_hybrid_tfidf(),
     }
 
 

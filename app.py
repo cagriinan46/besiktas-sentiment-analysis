@@ -530,6 +530,104 @@ def show_academic_test(summary):
         show_result_image("confusion_matrix.png", "Academic test predictions by actual label")
 
 
+def show_domain_test_details(tests):
+    identity = ("evaluation_set", "configuration", "feature", "model")
+    with st.expander("Domain test classification reports and confusion matrices"):
+        evaluation = st.selectbox("Domain test split", tests["evaluation_set"].unique())
+        choices = list(tests.loc[tests["evaluation_set"].eq(evaluation), list(identity[1:])]
+                       .itertuples(index=False, name=None))
+        selected = st.selectbox("Domain test experiment", choices, format_func=lambda row: " · ".join(row))
+
+        report = read_result_table(
+            "domain_adaptation/test_classification_reports.csv",
+            (*identity, "label", "precision", "recall", "f1-score", "support"),
+        )
+        matrices = read_result_table(
+            "domain_adaptation/test_confusion_matrices.csv",
+            (*identity, "true_sentiment", "predicted_sentiment", "count"),
+        )
+        def selected_rows(table):
+            return table.loc[table[list(identity)].eq(dict(zip(identity, (evaluation, *selected)))).all(axis=1)]
+
+        left, right = st.columns(2)
+        with left:
+            if report is None:
+                st.caption("Saved classification report unavailable.")
+            else:
+                show_score_table(
+                    selected_rows(report)[["label", "precision", "recall", "f1-score", "support"]],
+                    {"precision": "Precision", "recall": "Recall", "f1-score": "F1"},
+                    label="Label", support="Comments",
+                )
+        with right:
+            if matrices is None:
+                st.caption("Saved confusion matrix unavailable.")
+            else:
+                matrix = selected_rows(matrices).pivot(
+                    index="true_sentiment", columns="predicted_sentiment", values="count"
+                )
+                st.caption("Confusion matrix · rows are true labels, columns are predictions.")
+                st.dataframe(matrix.rename_axis("True label").style.background_gradient(cmap="Blues", axis=None))
+
+
+def show_domain_evaluation():
+    st.subheader("Football-specific evaluation")
+    directory = "domain_adaptation"
+    summary = read_result_summary(f"{directory}/summary.json")
+    if not summary:
+        st.info("Football-specific evaluation metrics are unavailable. Run `python -m src.domain_adaptation` "
+                "after preparing labeled football development and test splits.")
+        return
+
+    winner = summary["winner"]
+    st.markdown(
+        f"**Selected by football validation · {winner['model']} · {winner['feature']} · {winner['configuration']}**"
+    )
+    st.caption(f"Pooled out-of-fold macro F1 {summary['validation_macro_f1']:.2%} · "
+               "Saved candidate `models/best_domain_model.joblib`")
+    validation = read_result_table(f"{directory}/validation_metrics.csv", ("rank", "configuration", *METRICS))
+    folds = read_result_table(f"{directory}/validation_folds.csv", ("fold", "held_out_match", *METRICS))
+    tests = read_result_table(
+        f"{directory}/test_metrics.csv", ("evaluation_set", "configuration", "feature", "model", *METRICS)
+    )
+    comparisons = read_result_table(
+        f"{directory}/adaptation_comparison.csv",
+        ("evaluation_set", "academic_macro_f1", "adapted_macro_f1", "macro_f1_gain_pp"),
+    )
+    labels = {
+        "configuration": "Training data", "feature": "Feature extraction", "model": "Classifier",
+        "samples": "Comments", "selected": "Selected by validation", "evaluation_set": "Evaluation split",
+        "support_negative": "Negative support", "support_neutral": "Neutral support", "support_positive": "Positive support",
+    }
+
+    st.markdown("**Football development validation**")
+    development = summary["football_development"]
+    st.caption(f"{development['samples']:,} comments across {development['matches']} matches. One match held out per fold.")
+    if validation is not None:
+        show_score_table(validation, METRICS, rank="Rank", **labels)
+    if folds is not None:
+        with st.expander("Per-match validation scores and class support"):
+            show_score_table(folds, METRICS, held_out_match="Held-out match ID", **labels)
+
+    st.markdown("**Independent test results**")
+    held_out = summary["football_test"]
+    st.caption(f"Football test · {held_out['samples']:,} comments across {held_out['matches']} matches. "
+               "The frozen academic test is reported for the selected configuration.")
+    if tests is not None:
+        show_score_table(tests, METRICS, **labels)
+        show_domain_test_details(tests)
+    else:
+        st.caption("Saved domain test metrics are unavailable.")
+
+    if comparisons is not None:
+        st.markdown("**Matched adaptation comparisons**")
+        st.caption("Macro F1 gain is the adapted score minus the academic-only score, in percentage points.")
+        show_score_table(
+            comparisons, {"academic_macro_f1": "Academic-only macro F1", "adapted_macro_f1": "Adapted macro F1"},
+            macro_f1_gain_pp=st.column_config.NumberColumn("Gain (pp)", format="%.2f"), **labels,
+        )
+
+
 def model_performance(deployed_model):
     summary = read_result_summary("test_metrics.json")
     algorithms = read_result_table("metrics.csv", ("configuration", "model", "source", "samples", *METRICS))
@@ -553,8 +651,7 @@ def model_performance(deployed_model):
     show_source_comparison(algorithms, baseline, winner)
     show_academic_test(summary)
 
-    st.subheader("Football-specific evaluation")
-    st.info("Football-specific evaluation metrics are unavailable. Match Dashboard shows predicted sentiments.")
+    show_domain_evaluation()
 
 
 def show_error_summary(summary):

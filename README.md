@@ -92,6 +92,18 @@ python -m src.compare_features
 
 The experiment compares five sparse feature sets and three classifiers on the shared academic validation split. The CSV reports overall scores, per-source macro F1, feature counts, training times, and convergence warnings. Each reported training time combines the feature fit shared by that configuration's classifiers and the individual classifier fit. The comparison files and `models/best_feature_model.joblib` are saved locally.
 
+### Evaluate football domain adaptation
+
+After collecting and labeling genuine comments and running the football split command, run:
+
+```sh
+python -m src.domain_adaptation
+```
+
+Football development needs at least two matches, and both football partitions need all three sentiment classes. Leave-one-match-out validation ranks 11 configurations by pooled out-of-fold macro F1. Per-fold tables include class support, and macro metrics always use the three project labels.
+
+The command refits the validation winner and evaluates it on the independent football and frozen academic tests. The football test also scores four fixed academic-only and football-adapted pairs with identical feature and classifier settings. Reports appear under `results/domain_adaptation/` and in **Model Performance**. The candidate model is saved as `models/best_domain_model.joblib`; the app continues to predict with `models/best_model.joblib`.
+
 ### Analyze prediction errors
 
 ```sh
