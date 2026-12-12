@@ -1,4 +1,4 @@
-"""Prepare and import match comments from permitted sources and local exports."""
+"""Prepare and import comments from public match videos and local exports."""
 
 import argparse
 import csv
@@ -9,7 +9,8 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from functools import partial
 from pathlib import Path
-from urllib.parse import urlsplit
+from time import monotonic, sleep
+from urllib.parse import urljoin, urlsplit
 
 from src.import_match_comments import import_texts
 from src.label_comments import DATA_DIR, RAW_FIELDS, comment_lock, read_comments, write_comments
@@ -27,6 +28,7 @@ DECISIONS = {"bekliyor": "pending", "kabul": "eligible", "hariç": "excluded"}
 WATCH_URL = "https://www.youtube.com/watch?v={}"
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 COMMENT_ID = re.compile(r"[A-Za-z0-9_.-]{1,200}")
+PLAYABILITY = re.compile(r'"playabilityStatus"\s*:\s*\{\s*"status"\s*:\s*"([A-Z_]+)"')
 IDENTIFIERS = re.compile(
     r"\b[\w.+-]+@[\w.-]+\.\w{2,}\b|(?<![\w@])@[\w.-]*\w"
     r"|(?:https?://|www\.)[^\s<>()]*[^\s<>().,!?;:]"
@@ -60,39 +62,66 @@ def load_sources(path, matches):
     return sources
 
 
-def permission_record(source, data_dir):
-    reference = source["permission_reference"].strip()
-    if not reference:
-        return False
-    path = (data_dir / reference).resolve()
-    return path.is_relative_to(data_dir.resolve()) and path.is_file() and path.stat().st_size > 0
+class CollectionUnavailable(RuntimeError):
+    """The public comment route failed or was restricted for this video."""
 
 
-def guarded_comments(video):
+class PauseCollection(CollectionUnavailable):
+    """The server asked the client to stop sending requests."""
+
+
+def validate_response(response, *args, **kwargs):
+    status = response.status_code
+    if status == 429 or status == 503 and response.headers.get("Retry-After"):
+        raise PauseCollection(f"HTTP {status} · sunucu isteklerin durdurulmasını istedi")
+    if 300 <= status < 400:
+        location = urlsplit(urljoin(response.url, response.headers.get("Location", "")))
+        if location.path.startswith("/sorry/") or location.hostname == "sorry.google.com":
+            raise PauseCollection(f"HTTP {status} · YouTube trafik doğrulaması istedi")
+        raise CollectionUnavailable(f"HTTP {status} · yönlendirme ({location.hostname}{location.path})")
+    if status >= 400:
+        raise CollectionUnavailable(f"HTTP {status}")
+    if response.request.method == "GET":
+        if 'id="captcha-form"' in response.text or 'id="challenge-form"' in response.text:
+            raise PauseCollection("YouTube trafik doğrulaması istedi")
+        playability = PLAYABILITY.search(response.text)
+        if playability and playability[1] in {"LOGIN_REQUIRED", "AGE_CHECK_REQUIRED", "UNPLAYABLE", "ERROR"}:
+            raise CollectionUnavailable(f"video erişim durumu · {playability[1]}")
+    return response
+
+
+def guarded_comments(video_url):
+    from requests.exceptions import ConnectionError, SSLError, Timeout
     from youtube_comment_downloader import SORT_BY_RECENT, YoutubeCommentDownloader
-
-    def validate_response(response, *args, **kwargs):
-        if 300 <= response.status_code < 400:
-            raise RuntimeError("YouTube yönlendirme döndürdü.")
-        response.raise_for_status()
-        return response
 
     downloader = YoutubeCommentDownloader()
     with downloader.session as session:
         session.cookies.clear()
         request = session.request
+        last_request = None
 
         def request_without_redirects(method, url, **kwargs):
+            nonlocal last_request
             parsed = urlsplit(url)
             if parsed.scheme != "https" or parsed.netloc != "www.youtube.com":
-                raise RuntimeError("Video dışındaki bir erişim adresi döndürüldü.")
+                raise CollectionUnavailable("YouTube dışı bir erişim adresi döndürüldü")
+            if last_request is not None:
+                sleep(max(0, 1 - (monotonic() - last_request)))
+            last_request = monotonic()
             kwargs.setdefault("timeout", 20)
-            return request(method, url, **(kwargs | {"allow_redirects": False}))
+            try:
+                return request(method, url, **(kwargs | {"allow_redirects": False}))
+            except SSLError as exc:
+                raise CollectionUnavailable("TLS doğrulaması başarısız") from exc
+            except Timeout as exc:
+                raise CollectionUnavailable("YouTube isteği zaman aşımına uğradı") from exc
+            except ConnectionError as exc:
+                raise CollectionUnavailable("YouTube bağlantısı kurulamadı") from exc
 
         session.request = request_without_redirects
         session.hooks["response"].append(validate_response)
         downloader.ajax_request = partial(downloader.ajax_request, retries=1, sleep=0, timeout=20)
-        yield from downloader.get_comments(video, sort_by=SORT_BY_RECENT)
+        yield from downloader.get_comments_from_url(video_url, sort_by=SORT_BY_RECENT)
 
 
 def comment_pair(row, id_field):
@@ -112,49 +141,74 @@ def save_comment(store, source, item):
     return count
 
 
-def collect(store, sources, matches, target, data_dir, directory):
+def take_video(store, source, quota):
+    added, received, pause = 0, 0, None
+    status = "yorum listesi dönmedi"
+    try:
+        with closing(guarded_comments(source["video_url"])) as comments:
+            for comment in comments:
+                received += 1
+                added += save_comment(store, source, comment_pair(comment, "cid"))
+                if added >= quota:
+                    break
+        if added:
+            status = "toplandı"
+        elif received:
+            status = "yeni yorum bulunamadı"
+    except PauseCollection as exc:
+        pause = str(exc)
+        status = f"toplama durduruldu · {pause}"
+    except CollectionUnavailable as exc:
+        status = f"toplanamadı · {exc}"
+    except json.JSONDecodeError:
+        status = "toplanamadı · YouTube yanıtında beklenen JSON bulunamadı"
+    except RuntimeError as exc:
+        status = f"toplanamadı · {str(exc)[:200]}"
+    except (KeyError, TypeError, ValueError) as exc:
+        status = f"toplanamadı · beklenmeyen yorum biçimi ({type(exc).__name__})"
+    return added, status, pause
+
+
+def collect(store, sources, matches, target, directory):
     by_match = defaultdict(list)
     for source in sources.values():
         by_match[source["match_id"]].append(source)
     report = []
+    pause = None
     for match_id in matches:
         if not by_match[match_id]:
             report.append(dict(match_id=match_id, video_id="", status="doğrulanmış video yok", new_comments=0))
             continue
-        permitted = [row for row in by_match[match_id] if permission_record(row, data_dir)]
         remaining = target - store.execute(
             "SELECT COUNT(*) FROM comments WHERE match_id = ?", (match_id,),
         ).fetchone()[0]
-        videos_left = len(permitted)
-        for source in by_match[match_id]:
+        videos = by_match[match_id]
+        saturated = []
+        for index, source in enumerate(videos):
             video = source["video_id"]
             added = 0
-            if source not in permitted:
-                status = "yazılı izin kaydı yok"
-            elif remaining <= 0:
+            if remaining <= 0:
                 status = "ham yorum hedefine ulaşıldı"
+            elif pause:
+                status = f"istek gönderilmedi · {pause}"
             else:
+                videos_left = len(videos) - index
                 quota = (remaining + videos_left - 1) // videos_left
-                status = "yorum yok veya erişilemiyor"
-                try:
-                    with closing(guarded_comments(video)) as comments:
-                        for comment in comments:
-                            added += save_comment(store, source, comment_pair(comment, "cid"))
-                            if added >= quota:
-                                break
-                    if added:
-                        status = "toplandı"
-                    elif store.execute("SELECT 1 FROM comments WHERE video_id = ?", (video,)).fetchone():
-                        status = "yeni yorum bulunamadı"
-                except Exception as exc:
-                    status = f"toplama kesildi ({type(exc).__name__})"
+                added, status, pause = take_video(store, source, quota)
+                if added == quota and status == "toplandı":
+                    saturated.append((source, len(report)))
                 remaining -= added
-            if source in permitted:
-                videos_left -= 1
             report.append(dict(match_id=match_id, video_id=video, status=status, new_comments=added))
+            print(f"{match_id} · {video} · {status} · +{added}", flush=True)
+        for source, report_index in saturated:
+            if remaining <= 0 or pause:
+                break
+            added, status, pause = take_video(store, source, remaining)
+            report[report_index]["new_comments"] += added
+            report[report_index]["status"] += f" | kalan hedef: {status}"
+            remaining -= added
+            print(f"{match_id} · {source['video_id']} · kalan hedef: {status} · +{added}", flush=True)
     write_comments(directory / "collection_status.csv", RUN_FIELDS, report)
-    for row in report:
-        print(f"{row['match_id']} · {row['video_id'] or '—'} · {row['status']} · +{row['new_comments']}")
 
 
 def stage_local(store, sources, args):
@@ -230,8 +284,8 @@ def report_counts(counts, matches, data_dir, directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    download = commands.add_parser("collect", help="İzin kaydı bulunan videoları topla.")
-    download.add_argument("--target", type=int, default=250, help="Maç başına ham yorum hedefi.")
+    download = commands.add_parser("collect", help="Eşleştirilmiş herkese açık videolardan yorum toplamayı dene.")
+    download.add_argument("--target", type=int, default=300, help="Maç başına ham yorum hedefi.")
     local = commands.add_parser("stage-local", help="Eşleşen iki yerel dışa aktarımı ağ erişimi olmadan içe al.")
     local.add_argument("video_id")
     local.add_argument("--downloader", required=True, type=Path)
@@ -251,7 +305,7 @@ def main():
                 if args.command == "collect":
                     if args.target < 1:
                         raise ValueError("Ham yorum hedefi pozitif bir sayı olmalıdır.")
-                    collect(store, sources, sorted(matches), args.target, data_dir, directory)
+                    collect(store, sources, sorted(matches), args.target, directory)
                 else:
                     stage_local(store, sources, args)
             review = directory / "review.csv"

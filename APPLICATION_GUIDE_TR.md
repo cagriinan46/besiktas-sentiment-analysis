@@ -184,7 +184,7 @@ Bu uygulama gerçek maç yorumlarına insan etiketi üretir. **Maç** seçicisin
 4. **Yorumlar** alanına her satırda bir gerçek Türkçe yorum olacak şekilde metin yapıştırın.
 5. **Yorumları İçe Aktar** düğmesine basın. Sonuç mesajı, eklenen yorumları ve yinelendiği için atlanan satırları sayar.
 
-Uygulama boş satırları atlar ve aynı maçtaki tekrarları engeller. Maç bilgilerini yorumla birleştirip `data/raw_comments.csv` dosyasına yazar. Yorum kimliği uygulama tarafından oluşturulur. Toplu toplamada maç başına 200–300 ham yorum ve elle incelemeden sonra 100 uygun yorum hedeflenir. Etiketleme tablosundaki 50 yorum göstergesi önceki etiketleme planının ölçütüdür. Yorumları izinli kaynaklardan veya gönüllü gönderimlerden toplayın ve gereksiz kişisel tanımlayıcıları çıkartın. [Yerel yorum toplama ve inceleme](README.md#collect-and-screen-youtube-comments-locally)
+Uygulama boş satırları atlar ve aynı maçtaki tekrarları engeller. Maç bilgilerini yorumla birleştirip `data/raw_comments.csv` dosyasına yazar. Yorum kimliği uygulama tarafından oluşturulur. Toplu toplamada maç başına 300 ham yorum ve elle incelemeden sonra 100 uygun yorum hedeflenir. Etiketleme tablosundaki 50 yorum göstergesi önceki etiketleme planının ölçütüdür. Yorumları izinli kaynaklardan veya gönüllü gönderimlerden toplayın ve gereksiz kişisel tanımlayıcıları çıkartın. [Yerel yorum toplama ve inceleme](README.md#collect-and-screen-youtube-comments-locally)
 
 ### Etiketle
 

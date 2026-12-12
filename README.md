@@ -42,11 +42,11 @@ Use a match ID from the generated CSV and save one comment per line in each UTF-
 
 ### Collect and screen YouTube comments locally
 
-Keep the verified match-to-video map in `data/youtube_sources.csv`. Its columns are `match_id,video_id,video_url,title,channel,kind,verification_url,permission_reference`. Multiple videos can share a match. Enter a path relative to `data/` in `permission_reference` only after verifying YouTube's written authorization for automated access with this tool and the relevant permissions to reuse the comments. Sources with no local permission record are skipped. [YouTube Terms of Service](https://www.youtube.com/t/terms)
+Keep the verified match-to-video map in `data/youtube_sources.csv`. Its columns are `match_id,video_id,video_url,title,channel,kind,verification_url,permission_reference`. Multiple videos can share a match. The last column is retained for existing maps and can be empty. The collector uses public video URLs, stops on rate-limit or traffic-verification responses, and reports failed requests separately for each video. [YouTube Terms of Service](https://www.youtube.com/t/terms)
 
 ```sh
 python -m pip install youtube-comment-downloader==0.1.84
-python -m src.collect_youtube_comments collect --target 250
+python -m src.collect_youtube_comments collect --target 300
 python -m src.collect_youtube_comments stage-local VIDEO_ID --downloader /path/to/downloader.jsonl --yt-dlp /path/to/yt-dlp.info.json
 python -m src.collect_youtube_comments review
 ```
@@ -60,7 +60,7 @@ python -m src.collect_youtube_comments import-eligible
 python -m src.collect_youtube_comments report
 ```
 
-Aim for 200–300 raw comments and 100 eligible comments per match. `collection_status.csv` records the outcome for each video and `match_counts.csv` reports comments by match. Only accepted rows are copied to `raw_comments.csv`, with the original video URL as provenance. Skipped, pending and imported records, including the local source files and review edits, remain under the ignored `data/` directory.
+Aim for 300 raw comments and 100 eligible comments per match. `collection_status.csv` records the outcome for each video and `match_counts.csv` reports comments by match. Only accepted rows are copied to `raw_comments.csv`, with the original video URL as provenance. Skipped, pending and imported records, including the local source files and review edits, remain under the ignored `data/` directory.
 
 ### Collect and annotate football comments
 
