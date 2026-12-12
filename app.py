@@ -145,6 +145,49 @@ def reports_current(bundle):
     return reports_match(bundle, MODEL_DIR, RESULTS_DIR, digest=lambda path: cached_digest(path, file_stamp(path)))
 
 
+def show_missed_football_classes():
+    report = read_result_table(
+        "domain_adaptation/test_classification_reports.csv",
+        ("evaluation_set", "selected", "label", "support", "recall"),
+    )
+    if report is None:
+        return
+    missed = report.loc[
+        report["evaluation_set"].eq("Football test") & report["selected"].eq(True)
+        & report["support"].gt(0) & report["recall"].eq(0) & report["label"].isin(SENTIMENT_LABELS)
+    ]
+    for row in missed.itertuples():
+        st.caption(f"Bağımsız futbol testinde {SENTIMENT_LABELS[row.label].lower()} sınıfındaki "
+                   f"{int(row.support)} yorumun hiçbiri doğru sınıflandırılamadı.")
+
+
+def match_prediction_model(baseline):
+    """The local pin contains the SHA-256 of the explicitly validated model, never set by training."""
+    pin = MODEL_DIR / "football_model.sha256"
+    path = MODEL_DIR / "best_domain_model.joblib"
+    if pin.is_file():
+        try:
+            revision = file_stamp(path)
+            if cached_digest(path, revision) != pin.read_text(encoding="ascii").strip():
+                raise ValueError("Futbol modeli değişti.")
+            summary = read_result_summary("domain_adaptation/summary.json")
+            winner = summary["winner"]
+            model = load_model(path, revision)
+            classifier = type(model.named_steps["classifier"]).__name__
+            if classifier != winner["model"]:
+                raise ValueError("Model ve rapor uyuşmuyor.")
+            feature = FEATURE_LABELS.get(winner["feature"], winner["feature"])
+        except Exception:
+            st.warning("Maç panosu için seçilen futbol modeli veya raporu doğrulanamadı.")
+        else:
+            st.caption(f"Maç tahminleri · {feature} · {classifier} · `{path.name}`")
+            show_missed_football_classes()
+            return model
+    if baseline is not None:
+        st.caption(f"Maç tahminleri · Temel model · `{MODEL_PATH.name}`")
+    return baseline
+
+
 def result_path(filename):
     if not reports_current(REPORT_BUNDLES[filename]):
         raise ValueError("Kayıtlı rapor paketi doğrulanamadı.")
@@ -606,10 +649,10 @@ def report_identity(summary):
 def show_experiment_overview(summary, baseline, winner, deployed_model):
     st.subheader("Deneylere genel bakış")
     if deployed_model is None:
-        st.caption("Kullanımdaki modele erişilemiyor · `models/best_model.joblib`")
+        st.caption("Duygu Analizi modeline erişilemiyor · `models/best_model.joblib`")
     else:
         classifier = type(deployed_model.named_steps["classifier"]).__name__
-        st.markdown(f"**Kullanımdaki model · {classifier}** · `models/best_model.joblib`")
+        st.markdown(f"**Duygu Analizi modeli · {classifier}** · `models/best_model.joblib`")
 
     split_sizes = summary.get("academic_split_sizes")
     splits = ("train", "validation", "test")
@@ -828,7 +871,7 @@ def show_domain_evaluation():
         f"{FEATURE_LABELS.get(winner['feature'], winner['feature'])} · {training_label(winner['configuration'])}**"
     )
     st.caption(f"Birleştirilmiş kat dışı tahminlerin Makro F1 değeri {summary['validation_macro_f1']:.2%} · "
-               "Kayıtlı aday model `models/best_domain_model.joblib`")
+               "Seçilen model `models/best_domain_model.joblib`")
     validation = read_result_table(f"{directory}/validation_metrics.csv", ("rank", "configuration", *METRICS))
     folds = read_result_table(f"{directory}/validation_folds.csv", ("fold", "held_out_match", *METRICS))
     tests = read_result_table(
@@ -1265,11 +1308,10 @@ def main():
     title.title("Beşiktaş Duygu Analizi")
     title.caption("Türkçe futbol yorumları, maç eğilimleri ve model değerlendirmesi")
     with status.container(border=True):
+        st.caption("Duygu Analizi modeli")
         if model is None:
-            st.caption("Tahmin modeli")
             st.markdown("**Kullanılamıyor**")
         else:
-            st.caption("Tahmin modeli")
             st.markdown(f"**{type(model.named_steps['classifier']).__name__}**")
             st.caption(MODEL_PATH.name)
 
@@ -1290,7 +1332,7 @@ def main():
                 show_batch_results(*predictions)
     with matches:
         st.caption("Tamamlanan maçları ve yorum bulunan maçlardaki duygu dağılımını inceleyin.")
-        match_dashboard(model, model_message)
+        match_dashboard(match_prediction_model(model), model_message)
     with performance:
         st.caption("Doğrulama deneylerini, kullanımdaki modeli ve bağımsız test sonuçlarını inceleyin.")
         warn_mismatched_reports("baseline", "features", "domain")
