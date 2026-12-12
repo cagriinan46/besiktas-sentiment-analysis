@@ -2,7 +2,7 @@
 
 SENTIMENT_LABELS = {"positive": "Olumlu", "negative": "Olumsuz", "neutral": "Nötr"}
 RESULT_LABELS = {"win": "Galibiyet", "draw": "Beraberlik", "loss": "Mağlubiyet"}
-VENUE_LABELS = {"home": "İç saha", "away": "Deplasman"}
+VENUE_LABELS = {"home": "İç saha", "away": "Deplasman", "neutral": "Tarafsız saha"}
 FEATURE_TYPES = {"All": "Tümü", "Word": "Sözcük", "Character": "Karakter"}
 FEATURE_LABELS = {
     "Bag of Words (1,2)": "Sözcük torbası (1,2)",

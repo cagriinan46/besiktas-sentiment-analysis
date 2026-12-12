@@ -9,9 +9,11 @@ from unicodedata import normalize
 if __package__:
     from .label_comments import DATA_DIR, RAW_FIELDS, comment_lock, index_by_id, read_comments, write_comments
     from .prepare_matches import MATCH_FIELDS
+    from .preprocess import preprocess_text
 else:
     from label_comments import DATA_DIR, RAW_FIELDS, comment_lock, index_by_id, read_comments, write_comments
     from prepare_matches import MATCH_FIELDS
+    from preprocess import preprocess_text
 
 
 def text_key(text):
@@ -23,7 +25,7 @@ def import_comments(match_id, source, files):
     return import_texts(match_id, source, lines)
 
 
-def import_texts(match_id, source, lines, *, data_dir=DATA_DIR):
+def import_texts(match_id, source, lines, *, data_dir=DATA_DIR, deduplicate_normalized=False):
     if not source.strip():
         raise ValueError("Comment source must contain text.")
     matches_path = data_dir / "matches.csv"
@@ -41,20 +43,25 @@ def import_texts(match_id, source, lines, *, data_dir=DATA_DIR):
         known_ids = index_by_id(
             (row for row in rows if row["comment_id"].strip() or row["text"].strip()), raw_path.name
         )
-        seen = {text_key(row["text"]) for row in rows if row["match_id"].strip() == match_id}
+        duplicate_key = preprocess_text if deduplicate_normalized else text_key
+        seen = {
+            duplicate_key(row["text"]) for row in rows
+            if deduplicate_normalized or row["match_id"].strip() == match_id
+        }
 
         added = 0
         for text in texts:
-            key = text_key(text)
-            if key in seen:
+            normalized = duplicate_key(text)
+            if not normalized or normalized in seen:
                 continue
+            key = text_key(text)
             digest = sha256(f"{match_id}\0{key}".encode("utf-8")).hexdigest()[:16]
             comment_id = f"{match_id}-{digest}"
             if comment_id in known_ids:
                 raise ValueError(f"Comment ID {comment_id} is already in use for a different comment.")
             rows.append({"comment_id": comment_id, **metadata, "source": source, "text": text})
             known_ids[comment_id] = rows[-1]
-            seen.add(key)
+            seen.add(normalized)
             added += 1
         if added:
             write_comments(raw_path, RAW_FIELDS, rows)

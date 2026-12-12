@@ -81,7 +81,7 @@ REPORT_NAMES = {
 MATCH_COLUMN_LABELS = {
     "match_id": "Maç kimliği", "comment_id": "Yorum kimliği", "match_date": "Tarih",
     "opponent": "Rakip", "venue": "Saha", "score": "Skor", "match_result": "Maç sonucu",
-    "source": "Kaynak", "comments": "Yorumlar", "analyzed_comments": "Analiz edilen",
+    "competition": "Turnuva", "source": "Kaynak", "comments": "Yorumlar", "analyzed_comments": "Analiz edilen",
     "sentiment_data": "Duygu verisi",
 }
 SCORE_COLUMN_LABELS = {
@@ -157,14 +157,15 @@ def warn_mismatched_reports(*bundles):
             st.warning(f"{REPORT_NAMES[bundle]} raporları doğrulanamadı. Aynı çalıştırmaya ait dosyaları geri yükleyin.")
 
 
-def read_comments(source, required_columns):
+def read_comments(source, required_columns, *, optional_columns=()):
     comments = pd.read_csv(source, encoding="utf-8-sig", dtype=str, keep_default_na=False)
     if not isinstance(comments.index, pd.RangeIndex):
         raise InputDisplayError("CSV satırları dosya başlığıyla uyumlu olmalıdır.")
     missing = [column for column in required_columns if column not in comments]
     if missing:
         raise InputDisplayError(f"Eksik CSV sütunları · {', '.join(missing)}")
-    return comments[list(required_columns)]
+    columns = [*required_columns, *(column for column in optional_columns if column in comments)]
+    return comments[columns]
 
 
 def predict_comments(model, comments):
@@ -269,7 +270,10 @@ def style_sentiments(table, *columns):
 
 
 def read_matches():
-    matches = read_comments(MATCH_PATH, MATCH_COLUMNS)
+    matches = read_comments(MATCH_PATH, MATCH_COLUMNS, optional_columns=("competition",))
+    if "competition" not in matches:
+        matches["competition"] = "Belirtilmemiş"
+    matches["competition"] = matches["competition"].str.strip().replace("", "Belirtilmemiş")
     matches["match_date"] = pd.to_datetime(matches["match_date"], format="%Y-%m-%d")
     for column in ("goals_for", "goals_against"):
         matches[column] = matches[column].astype(int)
@@ -298,7 +302,9 @@ def show_season(matches):
 
 def filter_matches(matches, labels):
     chosen = matches
-    match_filter, opponent_filter, result_filter, venue_filter, date_filter = st.columns((2, 2, 1, 1, 2))
+    match_filter, opponent_filter, result_filter, venue_filter, competition_filter, date_filter = st.columns(
+        (2, 2, 1, 1, 2, 2)
+    )
     match_ids = match_filter.multiselect("Maçlar", matches.index, format_func=labels.get, placeholder="Maç seçin")
     if match_ids:
         chosen = chosen.loc[chosen.index.isin(match_ids)]
@@ -306,10 +312,11 @@ def filter_matches(matches, labels):
         (opponent_filter, "opponent", "Rakip"),
         (result_filter, "match_result", "Maç sonucu"),
         (venue_filter, "venue", "Saha"),
+        (competition_filter, "competition", "Turnuva"),
     ):
         display_labels = {"match_result": RESULT_LABELS, "venue": VENUE_LABELS}.get(field, {})
         values = widget.multiselect(label, sorted(matches[field].unique()),
-                                    format_func=lambda value, labels=display_labels: labels.get(value, value.title()),
+                                    format_func=lambda value, labels=display_labels: labels.get(value, value),
                                     placeholder="Seçenekleri belirleyin")
         if values:
             chosen = chosen[chosen[field].isin(values)]
@@ -450,7 +457,7 @@ def match_dashboard(model, model_message):
     analysis_known = comments_available & (received.eq(0) | (model is not None))
 
     st.subheader("Maç sonuçları ve yorum kapsamı")
-    coverage = selected[["match_date", "opponent", "score", "match_result", "venue"]].assign(
+    coverage = selected[["match_date", "opponent", "score", "match_result", "venue", "competition"]].assign(
         comments=received if comments_available else pd.NA,
         analyzed_comments=analyzed.astype("Int64").where(analysis_known),
         sentiment_data="Var",
@@ -508,7 +515,8 @@ def match_dashboard(model, model_message):
         score, result = st.columns((3, 1), vertical_alignment="center")
         score.subheader(f"Beşiktaş {match['score']} {match['opponent']}")
         venue = VENUE_LABELS.get(match["venue"], match["venue"])
-        score.caption(f"{match['match_date']:%d.%m.%Y} · {venue} · İlk sayı Beşiktaş'ın gol sayısıdır")
+        score.caption(f"{match['match_date']:%d.%m.%Y} · {match['competition']} · {venue} · "
+                      "İlk sayı Beşiktaş'ın gol sayısıdır")
         outcome = match["match_result"]
         result.markdown(f":{RESULT_COLORS[outcome]}[**{RESULT_LABELS[outcome]}**]")
     match_predictions = predictions[predictions["match_id"].eq(match_id)]

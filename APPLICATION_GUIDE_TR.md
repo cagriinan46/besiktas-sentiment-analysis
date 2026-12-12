@@ -28,8 +28,8 @@ Dosya yükleyicinin dosya seçme ve sürükle-bırak metinleri gibi Streamlit'in
 
 | Kaynak | Mevcut durum | Ekrana yansıması |
 | --- | --- | --- |
-| `data/matches.csv` | 13 tamamlanmış Süper Lig maçı, 8 galibiyet, 2 beraberlik ve 3 mağlubiyet. Beşiktaş 28 gol atmış ve 15 gol yemiş. | Maç Panosu başlığındaki sezon sayıları ve maç tablosu görünür. |
-| `data/raw_comments.csv` ve `data/labeled_comments.csv` | İki dosyada da yalnızca sütun başlıkları var. | Maç yorumları için kayıtlı tahmin bulunmaz. Etiketleme sayaçları sıfırdan başlar. Pano yüklenen bir yorum dosyasını ayrıca analiz edebilir. |
+| `data/matches.csv` | Tamamlanan Süper Lig ve UEFA Avrupa Ligi lig aşaması maçlarının yerel kaydıdır. | Maç Panosu'ndaki sezon sayıları ve maç tablosu bu dosyadan gelir. |
+| `data/raw_comments.csv` ve `data/labeled_comments.csv` | İçe aktarılan yorumları ve sonradan elle verilen duygu etiketlerini saklar. | Yorum kapsamı maçtan maça değişir. Pano, ham yorumları bir maçla eşleştirerek tahmin yapar ve yüklenen bir yorum dosyasını ayrıca analiz edebilir. |
 | `models/best_model.joblib` | FSMTSAD ve BilTweetNews ile eğitilmiş, sözcük TF-IDF özelliklerini kullanan `LinearSVC`. | Tek yorum, toplu yorum ve maç yorumu tahminlerinde kullanılan Temel modeldir. |
 | `models/best_feature_model.joblib` | Sözcük ve karakter TF-IDF özelliklerini birlikte kullanan, özellik deneyinin kazananı `LinearSVC`. | Hata Analizi raporunda ve Model Açıklanabilirliği sekmesinde Hibrit model olarak yer alır. |
 | Akademik deney ve hata raporları | Doğrulama, akademik test ve hata analizi sonuçları kaydedilmiş. | Model Performansı ve Hata Analizi sekmelerindeki akademik puanlar bu raporlardan gelir. |
@@ -66,7 +66,8 @@ Pano maç tarihini, rakip ve skor bilgilerini `data/matches.csv` dosyasından ok
 | Maçlar | Tarih ve rakip adıyla görünen bir veya daha fazla maçı seçin. |
 | Rakip | Seçili rakiplerin maçlarını gösterin. |
 | Maç sonucu | Beşiktaş açısından galibiyet, beraberlik veya mağlubiyet seçin. |
-| Saha | İç saha ya da deplasman seçin. |
+| Turnuva | Süper Lig veya UEFA Avrupa Ligi maçlarını seçin. |
+| Saha | İç saha, deplasman veya tarafsız saha seçin. |
 | Tarih aralığı | Başlangıç ve bitiş tarihini seçin. Aralık iki uç tarihi de içerir. |
 | Maç yorumları CSV dosyası | İsteğe bağlı olarak `raw_comments.csv` şemasına uyan bir dosya yükleyin. Yükleme varsa ekrandaki analiz o dosyayı kullanır. Diğer durumda `data/raw_comments.csv` okunur. |
 
@@ -183,7 +184,7 @@ Bu uygulama gerçek maç yorumlarına insan etiketi üretir. **Maç** seçicisin
 4. **Yorumlar** alanına her satırda bir gerçek Türkçe yorum olacak şekilde metin yapıştırın.
 5. **Yorumları İçe Aktar** düğmesine basın. Sonuç mesajı, eklenen yorumları ve yinelendiği için atlanan satırları sayar.
 
-Uygulama boş satırları atlar ve aynı maçtaki tekrarları engeller. Maç bilgilerini yorumla birleştirip `data/raw_comments.csv` dosyasına yazar. Yorum kimliği uygulama tarafından oluşturulur. Projenin veri toplama planı maç başına 50 yorum ve toplam sekiz maç üzerinden 400 yorum hedefler. Yorumları izinli kaynaklardan veya gönüllü gönderimlerden toplayın ve gereksiz kişisel tanımlayıcıları çıkartın. [Yorum toplama ve etiketleme ilkeleri](README.md#collect-and-annotate-football-comments)
+Uygulama boş satırları atlar ve aynı maçtaki tekrarları engeller. Maç bilgilerini yorumla birleştirip `data/raw_comments.csv` dosyasına yazar. Yorum kimliği uygulama tarafından oluşturulur. Toplu toplamada maç başına 200–300 ham yorum ve elle incelemeden sonra 100 uygun yorum hedeflenir. Etiketleme tablosundaki 50 yorum göstergesi önceki etiketleme planının ölçütüdür. Yorumları izinli kaynaklardan veya gönüllü gönderimlerden toplayın ve gereksiz kişisel tanımlayıcıları çıkartın. [Yerel yorum toplama ve inceleme](README.md#collect-and-screen-youtube-comments-locally)
 
 ### Etiketle
 

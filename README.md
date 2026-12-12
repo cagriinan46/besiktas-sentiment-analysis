@@ -31,18 +31,40 @@ Each run overwrites the outputs in `data/` with the columns `text,sentiment,sour
 
 ### Prepare matches and import comments
 
-Download the latest 2026/27 Süper Lig results and create `data/matches.csv` locally. The script lists the latest completed matches by result and prints IDs for importing comments. If you have a saved copy of the season CSV, use `python -m src.prepare_matches --input data/T1_2627.csv`. Scores and results use Beşiktaş's perspective. [Football-Data.co.uk](https://football-data.co.uk/turkeym.php)
+Create `data/matches.csv` from the local verified match list when it is available. The list includes stadiums and source links. It covers Süper Lig and the UEFA Europa League league phase. Scores and results use Beşiktaş's perspective. The venue can be home, away, or neutral. To use only the Football-Data Süper Lig feed, run the script without a local verified list, or pass a downloaded CSV with `--input data/T1_2627.csv`. [Beşiktaş fixture](https://bjk.com.tr/tr/fikstur/4/1/704/668) · [UEFA results](https://www.uefa.com/uefaeuropaleague/clubs/50157/matches/)
 
 ```sh
-python -m src.prepare_matches
+python -m src.prepare_matches --verified data/match_sources_2627.csv --through 2026-12-10
 python -m src.import_match_comments --match-id MATCH_ID --source local /path/to/comments.txt
 ```
 
 Use a match ID from the generated CSV and save one comment per line in each UTF-8 text file. The importer fills in match metadata, skips repeated text for that match, and writes unlabeled rows to `data/raw_comments.csv`.
 
+### Collect and screen YouTube comments locally
+
+Keep the verified match-to-video map in `data/youtube_sources.csv`. Its columns are `match_id,video_id,video_url,title,channel,kind,verification_url,permission_reference`. Multiple videos can share a match. Enter a path relative to `data/` in `permission_reference` only after verifying YouTube's written authorization for automated access with this tool and the relevant permissions to reuse the comments. Sources with no local permission record are skipped. [YouTube Terms of Service](https://www.youtube.com/t/terms)
+
+```sh
+python -m pip install youtube-comment-downloader==0.1.84
+python -m src.collect_youtube_comments collect --target 250
+python -m src.collect_youtube_comments stage-local VIDEO_ID --downloader /path/to/downloader.jsonl --yt-dlp /path/to/yt-dlp.info.json
+python -m src.collect_youtube_comments review
+```
+
+The downloader handles new collection. The optional `stage-local` command reads existing exports offline, checks the video ID and comment ID sets, and stages one copy per ID. The local SQLite store retains the original comment text and video and comment IDs. It discards author metadata and saves progress as comments arrive. Running collection again skips previously recorded IDs.
+
+Open `data/youtube_collection/review.csv` in a text editor. Set `decision` to `kabul` for relevant Turkish comments, `hariç` with a reason for exclusions, or keep `bekliyor` to defer a decision. Screening removes known contact details, user handles and links from display text. Exclude entries containing other unneeded personal information. Empty texts and normalized duplicates are omitted from the review. Eligibility screening preserves slang, emojis and punctuation. Sentiment annotation happens separately.
+
+```sh
+python -m src.collect_youtube_comments import-eligible
+python -m src.collect_youtube_comments report
+```
+
+Aim for 200–300 raw comments and 100 eligible comments per match. `collection_status.csv` records the outcome for each video and `match_counts.csv` reports comments by match. Only accepted rows are copied to `raw_comments.csv`, with the original video URL as provenance. Skipped, pending and imported records, including the local source files and review edits, remain under the ignored `data/` directory.
+
 ### Collect and annotate football comments
 
-Target **400 genuine Turkish comments across eight distinct Beşiktaş matches**, with **50 eligible comments per match**. Plan three held-out matches covering one win, one draw, and one loss before using the data for model development.
+Use the eligible comments for manual sentiment annotation. The 50-comment coverage indicator in the annotation app is the original annotation planning benchmark. Plan three held-out matches covering one win, one draw, and one loss before using the data for model development.
 
 - Collect manually from freely accessible sources with appropriate reuse permission, or accept voluntary fan submissions with consent for this project. Keep source files and a local record of the source URL or anonymous batch ID, collection date, method, and permission or consent basis under `data/`. The annotation tool stores the method and provenance in each row's `source` field.
 - Collect genuine comments relevant to the selected match. Omit usernames, account links, and other unnecessary identifiers from the comment text, and keep the raw and labeled files local.
