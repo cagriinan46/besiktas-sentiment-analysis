@@ -193,7 +193,11 @@ def main():
     )
     selected = {key: row for key, row in raw.items() if row["match_id"] == match_id}
     show_progress(matches, raw, labeled, match_id)
-    collection, labeling, review = st.tabs(("Yorumları İçe Aktar", "Etiketle", "Gözden Geçir"))
+    collection, labeling, review = st.tabs(
+        ("Yorumları İçe Aktar", "Etiketle", "Gözden Geçir"),
+        key="annotation_tab",
+        on_change="rerun",
+    )
     try:
         with collection:
             collect_comments(match_id)
